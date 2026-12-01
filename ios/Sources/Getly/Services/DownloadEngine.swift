@@ -16,18 +16,20 @@ public final class DownloadEngine {
         tasks.filter { $0.status == .downloading }.reduce(0.0) { $0 + $1.speedBytesPerSec }
     }
 
-    private let storage = FileStorageManager.shared
-    private var runningJobs: [UUID: Task<Void, Never>] = [:]
-    private var backgroundTasks: [Int: UUID] = [:]
-    private var activeBgDownloadTasks: [UUID: URLSessionDownloadTask] = [:]
-    private var backgroundCompletionHandler: (@Sendable () -> Void)?
+    @ObservationIgnored private let storage = FileStorageManager.shared
+    @ObservationIgnored private var runningJobs: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var backgroundTasks: [Int: UUID] = [:]
+    @ObservationIgnored private var activeBgDownloadTasks: [UUID: URLSessionDownloadTask] = [:]
+    @ObservationIgnored private var backgroundCompletionHandler: (@Sendable () -> Void)?
 
+    @ObservationIgnored
     private lazy var bgProxy = BackgroundSessionProxy { [weak self] event in
         Task { @MainActor [weak self] in
             self?.handleBackgroundEvent(event)
         }
     }
 
+    @ObservationIgnored
     private lazy var backgroundSession: URLSession = {
         let config = URLSessionConfiguration.background(withIdentifier: "com.getly.ios.bgdownloads")
         config.isDiscretionary = false
@@ -37,6 +39,7 @@ public final class DownloadEngine {
         return URLSession(configuration: config, delegate: bgProxy, delegateQueue: nil)
     }()
 
+    @ObservationIgnored
     private lazy var foregroundSession: URLSession = {
         let config = URLSessionConfiguration.default
         config.httpMaximumConnectionsPerHost = 8

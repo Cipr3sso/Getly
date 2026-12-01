@@ -236,7 +236,7 @@ public final class BrowserController {
     public var activeTabID: UUID
     public var toastMessage: String?
 
-    private var holders: [UUID: WebViewHolder] = [:]
+    @ObservationIgnored private var holders: [UUID: WebViewHolder] = [:]
 
     public var activeTab: BrowserTab {
         if let found = tabs.first(where: { $0.id == activeTabID }) {
