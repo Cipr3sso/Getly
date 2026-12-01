@@ -18,9 +18,25 @@ public enum SnifferScript {
   function isJunkOrFragment(url, mime) {
     var lower = String(url || "").toLowerCase();
     var m = String(mime || "").toLowerCase();
-    if (lower.indexOf("blob:") === 0 || lower.indexOf("data:") === 0) return true;
+    var noFrag = lower.split("#")[0];
+    var pageNoFrag = (window.location.href || "").toLowerCase().split("#")[0];
+    if (noFrag && pageNoFrag && noFrag === pageNoFrag) return true;
+    if (lower.indexOf("blob:") === 0 || lower.indexOf("data:") === 0 || lower.indexOf("javascript:") === 0) return true;
     if (lower.indexOf("googlevideo.com/videoplayback") !== -1) {
       if (lower.indexOf("range=") !== -1 || lower.indexOf("rbuf=") !== -1) return true;
+    }
+    if (noFrag.indexOf("youtube.com/") !== -1 || noFrag.indexOf("youtu.be/") !== -1) {
+      if (
+        noFrag.indexOf("/watch") !== -1 ||
+        noFrag.indexOf("/shorts") !== -1 ||
+        noFrag.indexOf("/live") !== -1 ||
+        noFrag.indexOf("/channel") !== -1 ||
+        noFrag.indexOf("/@") !== -1 ||
+        noFrag === "https://m.youtube.com/" ||
+        noFrag === "https://www.youtube.com/"
+      ) {
+        return true;
+      }
     }
     if (/\.(m4s|vtt|srt|html?|jsx?|css|json)(?:$|\?|#)/i.test(lower)) return true;
     if (
@@ -65,7 +81,13 @@ public enum SnifferScript {
 
   function resolveURL(raw) {
     try {
-      return new URL(raw, window.location.href).href;
+      var trimmed = String(raw || "").trim();
+      if (!trimmed || trimmed.charAt(0) === "#") return "";
+      var lower = trimmed.toLowerCase();
+      if (lower.indexOf("blob:") === 0 || lower.indexOf("data:") === 0 || lower.indexOf("javascript:") === 0) {
+        return "";
+      }
+      return new URL(trimmed, window.location.href).href;
     } catch (_) {
       return "";
     }

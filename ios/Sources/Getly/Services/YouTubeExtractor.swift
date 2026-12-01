@@ -2,41 +2,49 @@ import Foundation
 
 public enum YouTubeExtractor {
     private struct InnertubeClient {
+        let clientID: String
+        let clientVersion: String
         let context: [String: Any]
         let userAgent: String
+        let sendWebHeaders: Bool
     }
 
-    private static let androidVRClient = InnertubeClient(
-        context: [
-            "client": [
-                "clientName": "ANDROID_VR",
-                "clientVersion": "1.60.19",
-                "deviceMake": "Oculus",
-                "deviceModel": "Quest 3",
-                "androidSdkVersion": 32,
-                "osName": "Android",
-                "osVersion": "12L",
-                "hl": "en",
-                "gl": "US"
-            ]
-        ],
-        userAgent: "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
-    )
-
-    private static let iosClient = InnertubeClient(
+    private static let iosLatestClient = InnertubeClient(
+        clientID: "5",
+        clientVersion: "21.02.3",
         context: [
             "client": [
                 "clientName": "IOS",
-                "clientVersion": "19.45.4",
+                "clientVersion": "21.02.3",
                 "deviceMake": "Apple",
                 "deviceModel": "iPhone16,2",
                 "osName": "iPhone",
-                "osVersion": "18.1.0.22B83",
+                "osVersion": "18.3.2.22D82",
                 "hl": "en",
                 "gl": "US"
             ]
         ],
-        userAgent: "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1 like Mac OS X;)"
+        userAgent: "com.google.ios.youtube/21.02.3 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+        sendWebHeaders: false
+    )
+
+    private static let iosBackupClient = InnertubeClient(
+        clientID: "5",
+        clientVersion: "20.10.4",
+        context: [
+            "client": [
+                "clientName": "IOS",
+                "clientVersion": "20.10.4",
+                "deviceMake": "Apple",
+                "deviceModel": "iPhone16,2",
+                "osName": "iPhone",
+                "osVersion": "18.3.2.22D82",
+                "hl": "en",
+                "gl": "US"
+            ]
+        ],
+        userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+        sendWebHeaders: false
     )
 
     public static func isYouTubeURL(_ url: URL) -> Bool {
@@ -92,14 +100,15 @@ public enum YouTubeExtractor {
         cookieHeader: String?,
         fallbackPlayerJSON: String?
     ) async -> [DetectedMedia] {
-        for client in [androidVRClient, iosClient] {
-            if let playerDict = await fetchInnertubePlayer(videoID: videoID, client: client, cookieHeader: cookieHeader) {
+        for client in [iosLatestClient, iosBackupClient] {
+            if let playerDict = await fetchInnertubePlayer(videoID: videoID, client: client) {
                 let results = parseStreamingData(
                     playerDict: playerDict,
                     videoID: videoID,
                     pageURL: pageURL,
                     userAgent: client.userAgent,
-                    cookieHeader: cookieHeader
+                    cookieHeader: nil,
+                    referer: nil
                 )
                 if !results.isEmpty {
                     return results
@@ -116,7 +125,8 @@ public enum YouTubeExtractor {
                 videoID: videoID,
                 pageURL: pageURL,
                 userAgent: ua,
-                cookieHeader: cookieHeader
+                cookieHeader: cookieHeader,
+                referer: pageURL.absoluteString
             )
             if !results.isEmpty {
                 return results
@@ -128,8 +138,7 @@ public enum YouTubeExtractor {
 
     private static func fetchInnertubePlayer(
         videoID: String,
-        client: InnertubeClient,
-        cookieHeader: String?
+        client: InnertubeClient
     ) async -> [String: Any]? {
         guard let apiURL = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else {
             return nil
@@ -151,11 +160,8 @@ public enum YouTubeExtractor {
         request.httpBody = bodyData
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(client.userAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue("https://www.youtube.com", forHTTPHeaderField: "Origin")
-        request.setValue("https://www.youtube.com", forHTTPHeaderField: "Referer")
-        if let cookieHeader, !cookieHeader.isEmpty {
-            request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
-        }
+        request.setValue(client.clientID, forHTTPHeaderField: "X-YouTube-Client-Name")
+        request.setValue(client.clientVersion, forHTTPHeaderField: "X-YouTube-Client-Version")
 
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               let http = response as? HTTPURLResponse,
@@ -172,7 +178,8 @@ public enum YouTubeExtractor {
         videoID: String,
         pageURL: URL,
         userAgent: String,
-        cookieHeader: String?
+        cookieHeader: String?,
+        referer: String?
     ) -> [DetectedMedia] {
         guard let streamingData = playerDict["streamingData"] as? [String: Any] else {
             return []
@@ -208,28 +215,30 @@ public enum YouTubeExtractor {
         }
 
         var results: [DetectedMedia] = []
-        var seenHeights = Set<Int>()
+        var seenResolutions = Set<Int>()
 
-        // 1. Direct H.264 MP4 adaptive streams (HD 1080p/720p/480p paired with AAC audio for lossless remux)
+        // 1. Direct H.264 MP4 adaptive streams (supports both landscape 1920x1080 and vertical Shorts 1080x1920)
         if let audioURL = bestAudioURL {
-            let mp4VideoStreams = adaptiveFormats.compactMap { fmt -> (height: Int, bitrate: Int, size: Int64?, url: URL)? in
+            let mp4VideoStreams = adaptiveFormats.compactMap { fmt -> (res: Int, bitrate: Int, size: Int64?, url: URL)? in
                 let mime = (fmt["mimeType"] as? String ?? "").lowercased()
                 guard mime.contains("video/mp4") && mime.contains("avc1") else { return nil }
                 guard let urlStr = fmt["url"] as? String, let url = URL(string: urlStr) else { return nil }
+                let width = (fmt["width"] as? Int) ?? 0
                 let height = (fmt["height"] as? Int) ?? 0
+                let shortEdge = (width > 0 && height > 0) ? min(width, height) : max(width, height)
                 let bitrate = (fmt["bitrate"] as? Int) ?? 0
                 let size: Int64? = {
                     if let cl = fmt["contentLength"] as? String { return Int64(cl) }
                     if let clNum = fmt["contentLength"] as? NSNumber { return clNum.int64Value }
                     return nil
                 }()
-                return (height, bitrate, size, url)
+                return (shortEdge, bitrate, size, url)
             }
-            .sorted { ($0.height, $0.bitrate) > ($1.height, $1.bitrate) }
+            .sorted { ($0.res, $0.bitrate) > ($1.res, $1.bitrate) }
 
-            for stream in mp4VideoStreams where stream.height >= 360 {
-                if seenHeights.contains(stream.height) { continue }
-                seenHeights.insert(stream.height)
+            for stream in mp4VideoStreams where stream.res >= 360 {
+                if seenResolutions.contains(stream.res) { continue }
+                seenResolutions.insert(stream.res)
                 let combinedSize: Int64? = {
                     if let vs = stream.size, let asz = bestAudioSize { return vs + asz }
                     return stream.size
@@ -238,16 +247,16 @@ public enum YouTubeExtractor {
                     DetectedMedia(
                         url: stream.url,
                         title: cleanTitle,
-                        filename: "\(safeBaseName)_\(stream.height)p.mp4",
+                        filename: "\(safeBaseName)_\(stream.res)p.mp4",
                         category: .video,
                         mimeType: "video/mp4",
                         contentLength: combinedSize,
                         sourceKind: "youtube",
-                        referer: pageURL.absoluteString,
+                        referer: referer,
                         userAgent: userAgent,
                         cookieHeader: cookieHeader,
                         isHLS: false,
-                        qualityLabel: "\(stream.height)p MP4",
+                        qualityLabel: "\(stream.res)p MP4",
                         pairedAudioURL: audioURL
                     )
                 )
@@ -255,13 +264,15 @@ public enum YouTubeExtractor {
             }
         }
 
-        // 2. Direct muxed progressive MP4 streams (usually 360p/720p single-file MP4 with audio)
+        // 2. Direct muxed progressive MP4 streams (fallback if adaptive MP4 not available)
         for fmt in progressiveFormats {
             let mime = (fmt["mimeType"] as? String ?? "").lowercased()
             guard mime.contains("video/mp4"),
                   let urlStr = fmt["url"] as? String,
                   let url = URL(string: urlStr) else { continue }
+            let width = (fmt["width"] as? Int) ?? 0
             let height = (fmt["height"] as? Int) ?? 360
+            let shortEdge = (width > 0 && height > 0) ? min(width, height) : max(width, height)
             let size: Int64? = {
                 if let cl = fmt["contentLength"] as? String { return Int64(cl) }
                 if let clNum = fmt["contentLength"] as? NSNumber { return clNum.int64Value }
@@ -271,16 +282,16 @@ public enum YouTubeExtractor {
                 DetectedMedia(
                     url: url,
                     title: cleanTitle,
-                    filename: "\(safeBaseName)_\(height)p.mp4",
+                    filename: "\(safeBaseName)_\(shortEdge)p.mp4",
                     category: .video,
                     mimeType: "video/mp4",
                     contentLength: size,
                     sourceKind: "youtube",
-                    referer: pageURL.absoluteString,
+                    referer: referer,
                     userAgent: userAgent,
                     cookieHeader: cookieHeader,
                     isHLS: false,
-                    qualityLabel: "\(height)p Fast"
+                    qualityLabel: "\(shortEdge)p Fast"
                 )
             )
         }
@@ -297,7 +308,7 @@ public enum YouTubeExtractor {
                     category: .video,
                     mimeType: "application/x-mpegURL",
                     sourceKind: "youtube-hls",
-                    referer: pageURL.absoluteString,
+                    referer: referer,
                     userAgent: userAgent,
                     cookieHeader: cookieHeader,
                     isHLS: true,
@@ -317,7 +328,7 @@ public enum YouTubeExtractor {
                     mimeType: "audio/mp4",
                     contentLength: bestAudioSize,
                     sourceKind: "youtube-audio",
-                    referer: pageURL.absoluteString,
+                    referer: referer,
                     userAgent: userAgent,
                     cookieHeader: cookieHeader,
                     isHLS: false,

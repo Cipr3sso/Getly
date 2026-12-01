@@ -148,12 +148,22 @@ private final class WebViewHolder: NSObject, WKNavigationDelegate, WKUIDelegate,
             return
         }
 
-        // Skip partial YouTube/googlevideo range fragments & DOM video chunk noise
-        if let host = url.host?.lowercased(), host.contains("googlevideo.com") {
-            let lower = url.absoluteString.lowercased()
-            if lower.contains("range=") || lower.contains("rbuf=") {
+        // Skip partial YouTube/googlevideo range fragments & webpage HTML URLs
+        if let host = url.host?.lowercased() {
+            if host.contains("googlevideo.com") {
+                let lower = url.absoluteString.lowercased()
+                if lower.contains("range=") || lower.contains("rbuf=") {
+                    return
+                }
+            }
+            if host == "youtube.com" || host.hasSuffix(".youtube.com") || host == "youtu.be" || host == "www.youtu.be" {
                 return
             }
+        }
+
+        if let currentPageURL = tab?.currentURL,
+           DetectedMedia.canonicalKey(for: url) == DetectedMedia.canonicalKey(for: currentPageURL) {
+            return
         }
 
         let title = (dict["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -575,10 +585,22 @@ public final class BrowserController {
         h.webView.evaluateJavaScript("window.__getlyRescan && window.__getlyRescan();")
         if let current = h.webView.url ?? activeTab.currentURL {
             h.refreshYouTubeIfNeeded(for: current, force: true)
+        } else {
+            h.webView.evaluateJavaScript("window.location.href") { [weak h] result, _ in
+                if let href = result as? String, let url = URL(string: href) {
+                    Task { @MainActor in
+                        h?.refreshYouTubeIfNeeded(for: url, force: true)
+                    }
+                }
+            }
         }
     }
 
     public func refreshCookies(for media: DetectedMedia) async -> DetectedMedia {
+        // Native IOS YouTube client streams are signed for the iOS client UA without web cookies
+        if media.sourceKind.hasPrefix("youtube") {
+            return media
+        }
         var copy = media
         let cookies = await holder(for: activeTab).extractCookies(for: media.url)
         if !cookies.isEmpty {
