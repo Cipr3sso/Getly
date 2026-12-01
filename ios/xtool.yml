@@ -3,3 +3,4 @@ bundleID: com.getly.ios
 product: Getly
 iconPath: Resources/AppIcon.png
 infoPath: Info.plist
+skipLSP: true

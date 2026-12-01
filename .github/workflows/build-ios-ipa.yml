@@ -29,7 +29,27 @@ jobs:
       - name: Build unsigned release IPA
         working-directory: ios
         run: |
+          set +e
           xtool dev build -c release --ipa
+          RC=$?
+          set -e
+          if [ "$RC" -ne 0 ]; then
+            echo "Applying xtool#433 workaround for swift-crypto conditional bundles..."
+            CRYPTO_BUNDLE=$(find .build -path '*/release/swift-crypto_Crypto.bundle' -print -quit || true)
+            if [ -n "$CRYPTO_BUNDLE" ]; then
+              BUILD_DIR=$(dirname "$CRYPTO_BUNDLE")
+            else
+              BUILD_DIR=".build/arm64-apple-ios/release"
+            fi
+            for t in CCryptoBoringSSL CCryptoBoringSSLShims CryptoBoringWrapper; do
+              d="${BUILD_DIR}/swift-crypto_${t}.bundle"
+              mkdir -p "$d"
+              if [ -f ".build/checkouts/swift-crypto/Sources/${t}/PrivacyInfo.xcprivacy" ]; then
+                cp ".build/checkouts/swift-crypto/Sources/${t}/PrivacyInfo.xcprivacy" "$d/"
+              fi
+            done
+            xtool dev build -c release --ipa
+          fi
           ls -lh xtool/
 
       - name: Upload Getly.ipa Artifact
