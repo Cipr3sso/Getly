@@ -126,7 +126,7 @@ public struct SnifferSheetView: View {
                                 .lineLimit(2)
 
                             HStack(spacing: 6) {
-                                Text(item.isHLS ? "HLS .m3u8" : (item.url.pathExtension.uppercased().isEmpty ? item.sourceKind.uppercased() : item.url.pathExtension.uppercased()))
+                                Text(item.formatBadge)
                                     .font(.caption2.weight(.bold))
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
@@ -223,38 +223,37 @@ public struct SnifferSheetView: View {
     private var imageGridView: some View {
         VStack(spacing: 0) {
             ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), spacing: 10)], spacing: 10) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
                     ForEach(filteredItems) { img in
                         let isSelected = selectedImageIDs.contains(img.id)
                         ZStack(alignment: .topTrailing) {
-                            AsyncImage(url: img.url) { phase in
-                                switch phase {
-                                case let .success(image):
-                                    image
-                                        .resizable()
-                                        .scaledToFill()
-                                case .failure:
-                                    Color(.secondarySystemBackground)
-                                        .overlay {
+                            Color(.secondarySystemBackground)
+                                .aspectRatio(1, contentMode: .fit)
+                                .overlay {
+                                    AsyncImage(url: img.url) { phase in
+                                        switch phase {
+                                        case let .success(image):
+                                            image
+                                                .resizable()
+                                                .scaledToFill()
+                                        case .failure:
                                             Image(systemName: "photo")
                                                 .foregroundStyle(.secondary)
+                                        default:
+                                            ProgressView()
                                         }
-                                default:
-                                    Color(.secondarySystemBackground)
-                                        .overlay { ProgressView() }
+                                    }
                                 }
-                            }
-                            .frame(height: 105)
-                            .frame(maxWidth: .infinity)
-                            .clipped()
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10)
-                                    .stroke(
-                                        isSelected ? settings.accentPalette.primaryColor : Color.clear,
-                                        lineWidth: 3
-                                    )
-                            )
+                                .clipped()
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .contentShape(Rectangle())
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .stroke(
+                                            isSelected ? settings.accentPalette.primaryColor : Color.clear,
+                                            lineWidth: 3
+                                        )
+                                )
 
                             Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                                 .font(.title3)

@@ -73,6 +73,30 @@ public struct SettingsView: View {
                     Toggle(l10n.labelBackground, isOn: $settings.useBackgroundSession)
                 }
 
+                Section(l10n.sectionTorrentVPN) {
+                    HStack {
+                        Label(
+                            l10n.labelVPNStatus,
+                            systemImage: VPNMonitor.shared.isVPNConnected ? "lock.shield.fill" : "exclamationmark.shield"
+                        )
+                        .foregroundStyle(VPNMonitor.shared.isVPNConnected ? Color(hex: 0x10B981) : .orange)
+                        Spacer()
+                        Text(
+                            VPNMonitor.shared.isVPNConnected
+                                ? "\(l10n.vpnActive) (\(VPNMonitor.shared.activeInterfaceName ?? "tunnel"))"
+                                : l10n.vpnInactive
+                        )
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    }
+
+                    Toggle(l10n.labelRequireVPN, isOn: $settings.requireVPNForTorrents)
+
+                    Button(l10n.refreshVPN) {
+                        _ = VPNMonitor.shared.refreshStatus()
+                    }
+                }
+
                 Section(l10n.sectionBrowser) {
                     Picker(l10n.labelSearchEngine, selection: $settings.searchEngine) {
                         ForEach(SearchEngine.allCases) { eng in

@@ -91,6 +91,8 @@ public struct DetectedMedia: Identifiable, Hashable, Codable, Sendable {
     public var cookieHeader: String?
     public var isHLS: Bool
     public var hlsVariants: [HLSVariant]
+    public var qualityLabel: String?
+    public var pairedAudioURL: URL?
     public let detectedAt: Date
 
     public init(
@@ -106,6 +108,8 @@ public struct DetectedMedia: Identifiable, Hashable, Codable, Sendable {
         cookieHeader: String? = nil,
         isHLS: Bool? = nil,
         hlsVariants: [HLSVariant] = [],
+        qualityLabel: String? = nil,
+        pairedAudioURL: URL? = nil,
         detectedAt: Date = Date()
     ) {
         self.id = DetectedMedia.canonicalKey(for: url)
@@ -122,6 +126,8 @@ public struct DetectedMedia: Identifiable, Hashable, Codable, Sendable {
         let hlsDetected = isHLS ?? DetectedMedia.looksLikeHLS(url: url, mimeType: mimeType)
         self.isHLS = hlsDetected
         self.hlsVariants = hlsVariants
+        self.qualityLabel = qualityLabel
+        self.pairedAudioURL = pairedAudioURL
         self.detectedAt = detectedAt
 
         let derivedFilename = DetectedMedia.deriveFilename(url: url, explicit: filename, category: resolvedCategory, isHLS: hlsDetected)
@@ -215,5 +221,30 @@ public struct DetectedMedia: Identifiable, Hashable, Codable, Sendable {
     public var formattedSize: String? {
         guard let bytes = contentLength, bytes > 0 else { return nil }
         return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    public var formatBadge: String {
+        if let q = qualityLabel, !q.isEmpty {
+            return q
+        }
+        if isHLS {
+            return "HLS .m3u8"
+        }
+        let ext = url.pathExtension.uppercased()
+        if !ext.isEmpty && ext.count <= 5 {
+            return ext
+        }
+        let fileExt = URL(fileURLWithPath: filename).pathExtension.uppercased()
+        if !fileExt.isEmpty && fileExt.count <= 5 {
+            return fileExt
+        }
+        if let mime = mimeType?.lowercased() {
+            if mime.contains("mp4") { return "MP4" }
+            if mime.contains("webm") { return "WEBM" }
+            if mime.contains("mpeg") { return "MP3" }
+            if mime.contains("pdf") { return "PDF" }
+            if mime.contains("zip") { return "ZIP" }
+        }
+        return category.folderName.uppercased()
     }
 }

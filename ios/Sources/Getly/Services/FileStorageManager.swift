@@ -9,12 +9,14 @@ public final class FileStorageManager: @unchecked Sendable {
     private let decoder: JSONDecoder
 
     public let downloadsRootURL: URL
+    public let torrentsRootURL: URL
     public let stateFileURL: URL
 
     private init() {
         let documentsURL = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first
             ?? fileManager.temporaryDirectory
         self.downloadsRootURL = documentsURL.appendingPathComponent("GetlyDownloads", isDirectory: true)
+        self.torrentsRootURL = self.downloadsRootURL.appendingPathComponent("Torrents", isDirectory: true)
 
         let appSupportURL = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? documentsURL
@@ -30,6 +32,7 @@ public final class FileStorageManager: @unchecked Sendable {
 
     public func ensureDirectoriesExist() {
         try? fileManager.createDirectory(at: downloadsRootURL, withIntermediateDirectories: true)
+        try? fileManager.createDirectory(at: torrentsRootURL, withIntermediateDirectories: true)
         try? fileManager.createDirectory(at: stateFileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         for category in MediaCategory.allCases {
             let folder = downloadsRootURL.appendingPathComponent(category.folderName, isDirectory: true)

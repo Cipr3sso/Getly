@@ -1,12 +1,16 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 public struct DownloadsListView: View {
     private var engine: DownloadEngine { DownloadEngine.shared }
+    private var torrentManager: TorrentManager { TorrentManager.shared }
+    private var vpnMonitor: VPNMonitor { VPNMonitor.shared }
     private var settings: AppSettings { AppSettings.shared }
     private var l10n: L10n { settings.l10n }
 
     @State private var selectedCategory: MediaCategory?
     @State private var showAddURLAlert = false
+    @State private var showTorrentImporter = false
     @State private var manualURLInput = ""
     @State private var previewItem: PreviewURLItem?
     @State private var alertMessage: String?
@@ -20,17 +24,27 @@ public struct DownloadsListView: View {
         return engine.tasks.filter { $0.category == cat }
     }
 
+    private var totalCombinedSpeedBps: Double {
+        engine.totalDownloadSpeedBps + torrentManager.totalDownloadSpeedBps
+    }
+
+    private var combinedActiveCount: Int {
+        engine.activeCount + torrentManager.activeCount
+    }
+
     public var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if engine.totalDownloadSpeedBps > 10 {
+                vpnShieldBanner
+
+                if totalCombinedSpeedBps > 10 {
                     HStack {
                         Image(systemName: "arrow.down.circle.fill")
                             .foregroundStyle(settings.accentPalette.secondaryColor)
-                        Text(ByteCountFormatter.string(fromByteCount: Int64(engine.totalDownloadSpeedBps), countStyle: .file) + "/s")
+                        Text(ByteCountFormatter.string(fromByteCount: Int64(totalCombinedSpeedBps), countStyle: .file) + "/s")
                             .font(.subheadline.weight(.semibold))
                         Spacer()
-                        Text("\(engine.activeCount) " + (l10n.isEnglish ? "active" : "attivi"))
+                        Text("\(combinedActiveCount) " + (l10n.isEnglish ? "active" : "attivi"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -42,26 +56,45 @@ public struct DownloadsListView: View {
                 categoryChips
                     .padding(.vertical, 8)
 
-                if filteredTasks.isEmpty {
+                if filteredTasks.isEmpty && torrentManager.torrents.isEmpty {
                     emptyView
                 } else {
                     List {
-                        ForEach(filteredTasks) { task in
-                            DownloadRowView(
-                                task: task,
-                                onPreview: { url in previewItem = PreviewURLItem(url: url) },
-                                onSavePhotos: { url, isVideo in saveToPhotos(url: url, isVideo: isVideo) }
-                            )
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                Button(role: .destructive) {
-                                    engine.delete(taskID: task.id, deleteFile: true)
-                                } label: {
-                                    Label(l10n.delete, systemImage: "trash")
+                        if !torrentManager.torrents.isEmpty && selectedCategory == nil {
+                            Section(l10n.torrentSectionTitle) {
+                                ForEach(torrentManager.torrents) { torrent in
+                                    TorrentRowView(torrent: torrent)
+                                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                            Button(role: .destructive) {
+                                                Task { await torrentManager.remove(infoHash: torrent.infoHash, deleteFiles: true) }
+                                            } label: {
+                                                Label(l10n.delete, systemImage: "trash")
+                                            }
+                                        }
+                                }
+                            }
+                        }
+
+                        if !filteredTasks.isEmpty {
+                            Section(l10n.downloadsTitle) {
+                                ForEach(filteredTasks) { task in
+                                    DownloadRowView(
+                                        task: task,
+                                        onPreview: { url in previewItem = PreviewURLItem(url: url) },
+                                        onSavePhotos: { url, isVideo in saveToPhotos(url: url, isVideo: isVideo) }
+                                    )
+                                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                        Button(role: .destructive) {
+                                            engine.delete(taskID: task.id, deleteFile: true)
+                                        } label: {
+                                            Label(l10n.delete, systemImage: "trash")
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
-                    .listStyle(.plain)
+                    .listStyle(.insetGrouped)
                 }
             }
             .navigationTitle(l10n.downloadsTitle)
@@ -75,37 +108,93 @@ public struct DownloadsListView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        manualURLInput = ""
-                        showAddURLAlert = true
+                    Menu {
+                        Button {
+                            manualURLInput = ""
+                            showAddURLAlert = true
+                        } label: {
+                            Label(l10n.addURLOrMagnetTitle, systemImage: "link.badge.plus")
+                        }
+
+                        Button {
+                            showTorrentImporter = true
+                        } label: {
+                            Label(l10n.importTorrentFile, systemImage: "doc.badge.plus")
+                        }
                     } label: {
                         Image(systemName: "plus")
                     }
                 }
             }
-            .alert(l10n.addURLTitle, isPresented: $showAddURLAlert) {
-                TextField(l10n.addURLPlaceholder, text: $manualURLInput)
+            .alert(l10n.addURLOrMagnetTitle, isPresented: $showAddURLAlert) {
+                TextField(l10n.addURLOrMagnetPlaceholder, text: $manualURLInput)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 Button(l10n.cancel, role: .cancel) {}
                 Button(l10n.add) {
-                    _ = engine.enqueueManualURL(manualURLInput)
+                    let trimmed = manualURLInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.lowercased().hasPrefix("magnet:") {
+                        Task { _ = await torrentManager.addMagnet(trimmed) }
+                    } else {
+                        _ = engine.enqueueManualURL(trimmed)
+                    }
+                }
+            }
+            .fileImporter(
+                isPresented: $showTorrentImporter,
+                allowedContentTypes: [UTType(filenameExtension: "torrent") ?? .data],
+                allowsMultipleSelection: false
+            ) { result in
+                if case let .success(urls) = result, let picked = urls.first {
+                    Task { _ = await torrentManager.addTorrentFile(at: picked) }
                 }
             }
             .alert("Getly", isPresented: Binding(
-                get: { alertMessage != nil },
-                set: { if !$0 { alertMessage = nil } }
+                get: { alertMessage != nil || torrentManager.lastAlertMessage != nil },
+                set: {
+                    if !$0 {
+                        alertMessage = nil
+                        torrentManager.lastAlertMessage = nil
+                    }
+                }
             )) {
                 Button("OK", role: .cancel) {}
             } message: {
-                Text(alertMessage ?? "")
+                Text(alertMessage ?? torrentManager.lastAlertMessage ?? "")
             }
-            .sheet(item: $previewItem) { item in
-                QuickLookPreview(fileURL: item.url)
-                    .ignoresSafeArea()
+            .fullScreenCover(item: $previewItem) { item in
+                FilePreviewSheet(fileURL: item.url)
+            }
+            .onAppear {
+                _ = vpnMonitor.refreshStatus()
             }
         }
         .tint(settings.accentPalette.primaryColor)
+    }
+
+    @ViewBuilder
+    private var vpnShieldBanner: some View {
+        let active = vpnMonitor.isVPNConnected
+        let required = settings.requireVPNForTorrents
+        HStack(spacing: 8) {
+            Image(systemName: active ? "lock.shield.fill" : "exclamationmark.shield.fill")
+                .foregroundStyle(active ? Color(hex: 0x10B981) : (required ? Color.orange : .secondary))
+            Text(active
+                 ? "\(l10n.vpnActive)\(vpnMonitor.activeInterfaceName.map { " (\($0))" } ?? "")"
+                 : l10n.vpnInactive)
+                .font(.caption.weight(.semibold))
+            Spacer()
+            Button {
+                _ = vpnMonitor.refreshStatus()
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .background((active ? Color(hex: 0x10B981) : Color.orange).opacity(0.12))
     }
 
     private var categoryChips: some View {
@@ -336,5 +425,87 @@ private struct DownloadRowView: View {
         case .failed: return .red
         case .queued, .cancelled: return .secondary
         }
+    }
+}
+
+private struct TorrentRowView: View {
+    let torrent: TorrentTaskModel
+
+    private var torrentManager: TorrentManager { TorrentManager.shared }
+    private var settings: AppSettings { AppSettings.shared }
+    private var l10n: L10n { settings.l10n }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(settings.accentPalette.primaryColor.opacity(0.15))
+                        .frame(width: 42, height: 42)
+                    Image(systemName: "network")
+                        .foregroundStyle(settings.accentPalette.primaryColor)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(torrent.name)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+
+                    HStack(spacing: 6) {
+                        Text(torrent.stateLabel(for: settings.language))
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(torrent.isPaused ? .orange : settings.accentPalette.primaryColor)
+
+                        Text(torrent.formattedSize)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        if !torrent.formattedSpeed.isEmpty {
+                            Text("• \(torrent.formattedSpeed)")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(settings.accentPalette.secondaryColor)
+                        }
+                    }
+
+                    Text("\(l10n.peersLabel): \(torrent.numPeers)  •  \(l10n.seedsLabel): \(torrent.numSeeds)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+
+                    if let note = torrent.statusNote, !note.isEmpty {
+                        Text(note)
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .lineLimit(2)
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                if torrent.isDownloadingOrActive {
+                    Button {
+                        Task { await torrentManager.pause(infoHash: torrent.infoHash) }
+                    } label: {
+                        Image(systemName: "pause.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(settings.accentPalette.primaryColor)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Button {
+                        Task { await torrentManager.resume(infoHash: torrent.infoHash) }
+                    } label: {
+                        Image(systemName: "play.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(settings.accentPalette.primaryColor)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            ProgressView(value: min(1.0, max(0.0, torrent.progress)))
+                .progressViewStyle(.linear)
+                .tint(torrent.isPaused ? .orange : settings.accentPalette.primaryColor)
+        }
+        .padding(.vertical, 4)
     }
 }

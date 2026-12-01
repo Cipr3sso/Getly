@@ -46,6 +46,12 @@ public final class BrowserTab: Identifiable {
             if existing.hlsVariants.isEmpty && !item.hlsVariants.isEmpty {
                 existing.hlsVariants = item.hlsVariants
             }
+            if existing.qualityLabel == nil, let q = item.qualityLabel {
+                existing.qualityLabel = q
+            }
+            if existing.pairedAudioURL == nil, let a = item.pairedAudioURL {
+                existing.pairedAudioURL = a
+            }
             detectedItems[index] = existing
             return
         }

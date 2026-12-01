@@ -23,6 +23,7 @@ public struct BrowserContainerView: View {
     }
 
     private let bookmarks: [QuickBookmark] = [
+        QuickBookmark(name: "YouTube", url: "https://m.youtube.com", icon: "play.circle.fill"),
         QuickBookmark(name: "DuckDuckGo", url: "https://duckduckgo.com", icon: "magnifyingglass"),
         QuickBookmark(name: "Wikipedia", url: "https://it.wikipedia.org", icon: "book.fill"),
         QuickBookmark(name: "Internet Archive", url: "https://archive.org", icon: "building.columns.fill"),
@@ -32,33 +33,35 @@ public struct BrowserContainerView: View {
     ]
 
     public var body: some View {
-        ZStack(alignment: .top) {
-            if tab.currentURL == nil {
-                startPageView
-            } else {
-                WebViewContainer(controller: controller, tab: tab)
-                    .ignoresSafeArea(edges: .bottom)
-            }
+        VStack(spacing: 0) {
+            ZStack(alignment: .top) {
+                if tab.currentURL == nil {
+                    startPageView
+                } else {
+                    WebViewContainer(controller: controller, tab: tab)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
 
-            if tab.isLoading {
-                ProgressView(value: max(0.08, tab.estimatedProgress))
-                    .progressViewStyle(.linear)
-                    .tint(settings.accentPalette.secondaryColor)
-            }
+                if tab.isLoading {
+                    ProgressView(value: max(0.08, tab.estimatedProgress))
+                        .progressViewStyle(.linear)
+                        .tint(settings.accentPalette.secondaryColor)
+                }
 
-            if let toast = controller.toastMessage {
-                Text(toast)
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(.ultraThinMaterial)
-                    .clipShape(Capsule())
-                    .shadow(radius: 6)
-                    .padding(.top, 14)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                if let toast = controller.toastMessage {
+                    Text(toast)
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.ultraThinMaterial)
+                        .clipShape(Capsule())
+                        .shadow(radius: 6)
+                        .padding(.top, 14)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
             }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
             bottomToolbar
         }
         .onChange(of: tab.urlString) { _, newValue in
@@ -151,7 +154,7 @@ public struct BrowserContainerView: View {
                 TextField(l10n.addressPlaceholder, text: $addressInput)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                    .keyboardType(.URL)
+                    .keyboardType(.webSearch)
                     .submitLabel(.go)
                     .focused($isAddressFocused)
                     .font(.subheadline)

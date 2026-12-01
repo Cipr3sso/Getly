@@ -20,11 +20,21 @@ private final class WebViewHolder: NSObject, WKNavigationDelegate, WKUIDelegate,
     let webView: WKWebView
     weak var tab: BrowserTab?
     private let onDirectDownload: @MainActor (DetectedMedia) -> Void
+    private let onOpenInNewTab: @MainActor (URL, Bool) -> Void
+    private let onToast: @MainActor (String) -> Void
     private var observations: [NSKeyValueObservation] = []
+    private var lastExtractedYouTubeID: String?
 
-    init(tab: BrowserTab, onDirectDownload: @escaping @MainActor (DetectedMedia) -> Void) {
+    init(
+        tab: BrowserTab,
+        onDirectDownload: @escaping @MainActor (DetectedMedia) -> Void,
+        onOpenInNewTab: @escaping @MainActor (URL, Bool) -> Void,
+        onToast: @escaping @MainActor (String) -> Void
+    ) {
         self.tab = tab
         self.onDirectDownload = onDirectDownload
+        self.onOpenInNewTab = onOpenInNewTab
+        self.onToast = onToast
 
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
@@ -83,12 +93,49 @@ private final class WebViewHolder: NSObject, WKNavigationDelegate, WKUIDelegate,
         })
         observations.append(webView.observe(\.url, options: [.new]) { [weak self] wv, _ in
             Task { @MainActor [weak self] in
-                self?.tab?.currentURL = wv.url
-                if let abs = wv.url?.absoluteString {
-                    self?.tab?.urlString = abs
+                guard let self else { return }
+                let newURL = wv.url
+                self.tab?.currentURL = newURL
+                if let abs = newURL?.absoluteString {
+                    self.tab?.urlString = abs
+                }
+                if let newURL {
+                    self.refreshYouTubeIfNeeded(for: newURL)
                 }
             }
         })
+    }
+
+    @MainActor
+    func refreshYouTubeIfNeeded(for url: URL, force: Bool = false) {
+        guard let videoID = YouTubeExtractor.extractVideoID(from: url) else {
+            lastExtractedYouTubeID = nil
+            return
+        }
+        if !force && lastExtractedYouTubeID == videoID {
+            return
+        }
+        lastExtractedYouTubeID = videoID
+        tab?.detectedItems.removeAll {
+            $0.sourceKind.hasPrefix("youtube") || ($0.url.host?.lowercased().contains("googlevideo.com") == true)
+        }
+
+        Task { @MainActor [weak self] in
+            guard let self, let tab = self.tab else { return }
+            let cookies = await self.extractCookies(for: url)
+            let fallbackJSON = (try? await self.webView.evaluateJavaScript(SnifferScript.extractYouTubePlayerResponseScript)) as? String
+            let extracted = await YouTubeExtractor.extract(
+                videoID: videoID,
+                pageURL: url,
+                cookieHeader: cookies.isEmpty ? nil : cookies,
+                fallbackPlayerJSON: fallbackJSON == "null" ? nil : fallbackJSON
+            )
+            // Guard against rapid Short swiping while request was in flight
+            guard self.lastExtractedYouTubeID == videoID else { return }
+            for item in extracted.reversed() {
+                tab.addDetectedMedia(item)
+            }
+        }
     }
 
     // MARK: - WKScriptMessageHandler
@@ -99,6 +146,14 @@ private final class WebViewHolder: NSObject, WKNavigationDelegate, WKUIDelegate,
               let rawUrl = dict["url"] as? String,
               let url = URL(string: rawUrl) else {
             return
+        }
+
+        // Skip partial YouTube/googlevideo range fragments & DOM video chunk noise
+        if let host = url.host?.lowercased(), host.contains("googlevideo.com") {
+            let lower = url.absoluteString.lowercased()
+            if lower.contains("range=") || lower.contains("rbuf=") {
+                return
+            }
         }
 
         let title = (dict["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -147,6 +202,48 @@ private final class WebViewHolder: NSObject, WKNavigationDelegate, WKUIDelegate,
         if let desktopPref = tab?.requestDesktopSite {
             webView.configuration.defaultWebpagePreferences.preferredContentMode = desktopPref ? .desktop : .mobile
         }
+
+        if let url = navigationAction.request.url {
+            let scheme = (url.scheme ?? "").lowercased()
+            if scheme == "magnet" {
+                Task { @MainActor [weak self] in
+                    let ok = await TorrentManager.shared.addMagnet(url.absoluteString)
+                    let msg: String
+                    if ok {
+                        msg = AppSettings.shared.l10n.isEnglish ? "Magnet added to Torrents" : "Magnet aggiunto ai Torrent"
+                    } else {
+                        msg = TorrentManager.shared.lastAlertMessage ?? AppSettings.shared.l10n.vpnShieldBlockedMsg
+                    }
+                    self?.onToast(msg)
+                }
+                decisionHandler(.cancel)
+                return
+            }
+
+            let allowedSchemes: Set<String> = ["http", "https", "about", "data", "blob"]
+            if !scheme.isEmpty && !allowedSchemes.contains(scheme) {
+                // Block external app redirects such as youtube://, vnd.youtube://, intent://
+                decisionHandler(.cancel)
+                return
+            }
+
+            // Prevent iOS Universal Links from opening external apps (e.g. YouTube app) on link taps
+            if navigationAction.navigationType == .linkActivated && (scheme == "http" || scheme == "https") {
+                if navigationAction.targetFrame == nil {
+                    Task { @MainActor [weak self] in
+                        self?.onOpenInNewTab(url, true)
+                    }
+                    decisionHandler(.cancel)
+                    return
+                }
+                if navigationAction.targetFrame?.isMainFrame == true {
+                    webView.load(navigationAction.request)
+                    decisionHandler(.cancel)
+                    return
+                }
+            }
+        }
+
         decisionHandler(.allow)
     }
 
@@ -165,6 +262,29 @@ private final class WebViewHolder: NSObject, WKNavigationDelegate, WKUIDelegate,
         let contentDisposition = (http?.value(forHTTPHeaderField: "Content-Disposition") ?? "").lowercased()
         let isAttachment = contentDisposition.contains("attachment")
         let cannotDisplay = !navigationResponse.canShowMIMEType
+
+        if mime.contains("x-bittorrent") || url.pathExtension.lowercased() == "torrent" {
+            let suggested = navigationResponse.response.suggestedFilename ?? "download.torrent"
+            let referer = webView.url?.absoluteString
+            let ua = webView.value(forKey: "userAgent") as? String
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let cookies = await self.extractCookies(for: url)
+                var req = URLRequest(url: url, timeoutInterval: 20)
+                if let referer { req.setValue(referer, forHTTPHeaderField: "Referer") }
+                if let ua { req.setValue(ua, forHTTPHeaderField: "User-Agent") }
+                if !cookies.isEmpty { req.setValue(cookies, forHTTPHeaderField: "Cookie") }
+                if let (data, _) = try? await URLSession.shared.data(for: req) {
+                    let ok = await TorrentManager.shared.addTorrentData(data, suggestedName: suggested)
+                    let msg = ok
+                        ? (AppSettings.shared.l10n.isEnglish ? "Torrent started: \(suggested)" : "Torrent avviato: \(suggested)")
+                        : (TorrentManager.shared.lastAlertMessage ?? AppSettings.shared.l10n.vpnShieldBlockedMsg)
+                    self.onToast(msg)
+                }
+            }
+            decisionHandler(.cancel)
+            return
+        }
 
         let isDownloadableStream = mime.hasPrefix("video/") || mime.hasPrefix("audio/") ||
             mime.contains("application/zip") || mime.contains("application/octet-stream") ||
@@ -208,9 +328,78 @@ private final class WebViewHolder: NSObject, WKNavigationDelegate, WKUIDelegate,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
         if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
-            webView.load(URLRequest(url: url))
+            Task { @MainActor [weak self] in
+                self?.onOpenInNewTab(url, true)
+            }
         }
         return nil
+    }
+
+    // Native long-press Safari-style context menu on links ("Open in New Tab", "Download", "Copy Link")
+    func webView(
+        _ webView: WKWebView,
+        contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo,
+        completionHandler: @escaping (UIContextMenuConfiguration?) -> Void
+    ) {
+        guard let linkURL = elementInfo.linkURL,
+              let scheme = linkURL.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            completionHandler(nil)
+            return
+        }
+
+        let config = UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            let l10n = AppSettings.shared.l10n
+
+            let openNewTab = UIAction(
+                title: l10n.openInNewTab,
+                image: UIImage(systemName: "plus.square.on.square")
+            ) { _ in
+                Task { @MainActor [weak self] in
+                    self?.onOpenInNewTab(linkURL, true)
+                }
+            }
+
+            let openBackground = UIAction(
+                title: l10n.openInBackground,
+                image: UIImage(systemName: "square.stack")
+            ) { _ in
+                Task { @MainActor [weak self] in
+                    self?.onOpenInNewTab(linkURL, false)
+                }
+            }
+
+            let downloadLink = UIAction(
+                title: l10n.downloadLink,
+                image: UIImage(systemName: "arrow.down.circle")
+            ) { _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let cookies = await self.extractCookies(for: linkURL)
+                    let media = DetectedMedia(
+                        url: linkURL,
+                        sourceKind: "context-menu",
+                        referer: webView.url?.absoluteString,
+                        userAgent: webView.value(forKey: "userAgent") as? String,
+                        cookieHeader: cookies.isEmpty ? nil : cookies
+                    )
+                    self.onDirectDownload(media)
+                }
+            }
+
+            let copyLink = UIAction(
+                title: l10n.copyLink,
+                image: UIImage(systemName: "doc.on.doc")
+            ) { _ in
+                UIPasteboard.general.string = linkURL.absoluteString
+                Task { @MainActor [weak self] in
+                    self?.onToast(l10n.linkCopied)
+                }
+            }
+
+            return UIMenu(title: linkURL.host ?? "", children: [openNewTab, openBackground, downloadLink, copyLink])
+        }
+        completionHandler(config)
     }
 
     @MainActor
@@ -270,13 +459,28 @@ public final class BrowserController {
         if let existing = holders[tab.id] {
             return existing
         }
-        let holder = WebViewHolder(tab: tab) { [weak self] media in
-            DownloadEngine.shared.enqueue(media: media)
-            let msg = AppSettings.shared.l10n.isEnglish
-                ? "Download started: \(media.filename)"
-                : "Download avviato: \(media.filename)"
-            self?.showToast(msg)
-        }
+        let holder = WebViewHolder(
+            tab: tab,
+            onDirectDownload: { [weak self] media in
+                DownloadEngine.shared.enqueue(media: media)
+                let msg = AppSettings.shared.l10n.isEnglish
+                    ? "Download started: \(media.filename)"
+                    : "Download avviato: \(media.filename)"
+                self?.showToast(msg)
+            },
+            onOpenInNewTab: { [weak self] url, select in
+                self?.openNewTab(url: url, select: select)
+                if !select {
+                    let msg = AppSettings.shared.l10n.isEnglish
+                        ? "Opened in new tab"
+                        : "Aperta in una nuova scheda"
+                    self?.showToast(msg)
+                }
+            },
+            onToast: { [weak self] message in
+                self?.showToast(message)
+            }
+        )
         holders[tab.id] = holder
         return holder
     }
@@ -367,8 +571,11 @@ public final class BrowserController {
     }
 
     public func rescanActivePage() {
-        let wv = holder(for: activeTab).webView
-        wv.evaluateJavaScript("window.__getlyRescan && window.__getlyRescan();")
+        let h = holder(for: activeTab)
+        h.webView.evaluateJavaScript("window.__getlyRescan && window.__getlyRescan();")
+        if let current = h.webView.url ?? activeTab.currentURL {
+            h.refreshYouTubeIfNeeded(for: current, force: true)
+        }
     }
 
     public func refreshCookies(for media: DetectedMedia) async -> DetectedMedia {

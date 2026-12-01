@@ -156,6 +156,7 @@ public final class AppSettings {
         static let requestDesktopSite = "getly.requestDesktopSite"
         static let searchEngine = "getly.searchEngine"
         static let homeURL = "getly.homeURL"
+        static let requireVPNForTorrents = "getly.requireVPNForTorrents"
     }
 
     public var language: AppLanguage {
@@ -196,6 +197,10 @@ public final class AppSettings {
         didSet { UserDefaults.standard.set(homeURL, forKey: Keys.homeURL) }
     }
 
+    public var requireVPNForTorrents: Bool {
+        didSet { UserDefaults.standard.set(requireVPNForTorrents, forKey: Keys.requireVPNForTorrents) }
+    }
+
     public var l10n: L10n { L10n(language: language) }
     public var colorScheme: ColorScheme? { theme.colorScheme }
 
@@ -223,6 +228,11 @@ public final class AppSettings {
         self.requestDesktopSite = defaults.bool(forKey: Keys.requestDesktopSite)
         self.searchEngine = SearchEngine(rawValue: defaults.string(forKey: Keys.searchEngine) ?? "") ?? .duckduckgo
         self.homeURL = defaults.string(forKey: Keys.homeURL) ?? "https://duckduckgo.com"
+        if defaults.object(forKey: Keys.requireVPNForTorrents) != nil {
+            self.requireVPNForTorrents = defaults.bool(forKey: Keys.requireVPNForTorrents)
+        } else {
+            self.requireVPNForTorrents = true
+        }
     }
 }
 

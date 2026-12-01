@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Observation
 
@@ -74,6 +75,7 @@ public final class DownloadEngine {
             targetFilename = "\(base).mp4"
         }
 
+        let isMuxed = variantURL == nil && media.pairedAudioURL != nil
         let item = DownloadTaskItem(
             url: effectiveURL,
             filename: targetFilename,
@@ -84,7 +86,8 @@ public final class DownloadEngine {
             userAgent: media.userAgent,
             cookieHeader: media.cookieHeader,
             isHLS: isHLS,
-            chunkCount: isHLS ? AppSettings.shared.maxConnectionsPerDownload : 1
+            chunkCount: (isHLS || isMuxed) ? AppSettings.shared.maxConnectionsPerDownload : 1,
+            pairedAudioURL: variantURL == nil ? media.pairedAudioURL : nil
         )
         tasks.insert(item, at: 0)
         persist()
@@ -231,7 +234,9 @@ public final class DownloadEngine {
         let job = Task { [weak self] in
             guard let self else { return }
             do {
-                if item.isHLS {
+                if let audioURL = item.pairedAudioURL {
+                    try await self.runMuxedDownload(item: item, audioURL: audioURL, maxConnections: maxConnections)
+                } else if item.isHLS {
                     try await self.runHLSDownload(item: item, maxConcurrency: maxConnections)
                 } else {
                     try await self.runHTTPDownload(item: item, maxConnections: maxConnections, allowBackgroundFallback: useBackground)
@@ -307,7 +312,7 @@ public final class DownloadEngine {
             return
         }
 
-        try await downloadSingleStream(item: item, destinationURL: dest.url, expectedSize: totalSize)
+        try await downloadSingleStream(url: item.url, item: item, destinationURL: dest.url, expectedSize: totalSize)
         updateTask(id: item.id) { task in
             task.status = .completed
             task.speedBytesPerSec = 0
@@ -453,9 +458,11 @@ public final class DownloadEngine {
     }
 
     private func downloadSingleStream(
+        url: URL,
         item: DownloadTaskItem,
         destinationURL: URL,
-        expectedSize: Int64
+        expectedSize: Int64,
+        onProgress: (@Sendable (Int64, Int64, Double) -> Void)? = nil
     ) async throws {
         var downloaded: Int64 = 0
         let maxAttempts = 4
@@ -464,76 +471,309 @@ public final class DownloadEngine {
 
         for attempt in 0..<maxAttempts {
             try Task.checkCancellation()
-            var request = makeRequest(url: item.url, item: item)
+            var request = makeRequest(url: url, item: item)
             if downloaded > 0 {
                 request.setValue("bytes=\(downloaded)-", forHTTPHeaderField: "Range")
             }
 
-            let (bytes, response) = try await foregroundSession.bytes(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                throw URLError(.badServerResponse)
-            }
+            do {
+                let (bytes, response) = try await foregroundSession.bytes(for: request)
+                guard let http = response as? HTTPURLResponse else {
+                    throw URLError(.badServerResponse)
+                }
 
-            if http.statusCode == 429 || http.statusCode == 503 {
-                let waitSec = retryDelaySeconds(response: http, attempt: attempt)
-                try await Task.sleep(nanoseconds: UInt64(waitSec * 1_000_000_000))
-                continue
-            }
+                if http.statusCode == 429 || http.statusCode == 503 {
+                    let waitSec = retryDelaySeconds(response: http, attempt: attempt)
+                    try await Task.sleep(nanoseconds: UInt64(waitSec * 1_000_000_000))
+                    continue
+                }
 
-            guard (200..<300).contains(http.statusCode) else {
-                throw NSError(domain: "Getly.HTTP", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"])
-            }
+                guard (200..<300).contains(http.statusCode) else {
+                    throw NSError(domain: "Getly.HTTP", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"])
+                }
 
-            if http.statusCode == 200 && downloaded > 0 {
-                downloaded = 0
-            }
+                if http.statusCode == 200 && downloaded > 0 {
+                    downloaded = 0
+                }
 
-            let resolvedTotal = expectedSize > 0 ? expectedSize : max(0, http.expectedContentLength)
-            let writer = try FileHandle(forWritingTo: destinationURL)
-            defer { try? writer.close() }
-            if downloaded == 0 {
-                try writer.truncate(atOffset: 0)
-            } else {
-                try writer.seek(toOffset: UInt64(downloaded))
-            }
+                let resolvedTotal = expectedSize > 0 ? expectedSize : max(0, http.expectedContentLength)
+                let writer = try FileHandle(forWritingTo: destinationURL)
+                defer { try? writer.close() }
+                if downloaded == 0 {
+                    try writer.truncate(atOffset: 0)
+                } else {
+                    try writer.seek(toOffset: UInt64(downloaded))
+                }
 
-            var buffer = [UInt8]()
-            buffer.reserveCapacity(65_536)
-            var lastReport = Date()
-            var windowBytes: Int64 = 0
+                var buffer = [UInt8]()
+                buffer.reserveCapacity(65_536)
+                var lastReport = Date()
+                var windowBytes: Int64 = 0
 
-            for try await byte in bytes {
-                try Task.checkCancellation()
-                buffer.append(byte)
-                if buffer.count >= 65_536 {
-                    try writer.write(contentsOf: buffer)
-                    let delta = Int64(buffer.count)
-                    downloaded += delta
-                    windowBytes += delta
-                    buffer.removeAll(keepingCapacity: true)
+                for try await byte in bytes {
+                    try Task.checkCancellation()
+                    buffer.append(byte)
+                    if buffer.count >= 65_536 {
+                        try writer.write(contentsOf: buffer)
+                        let delta = Int64(buffer.count)
+                        downloaded += delta
+                        windowBytes += delta
+                        buffer.removeAll(keepingCapacity: true)
 
-                    let elapsed = Date().timeIntervalSince(lastReport)
-                    if elapsed >= 0.25 {
-                        let speed = Double(windowBytes) / elapsed
-                        let snapDownloaded = downloaded
-                        updateTask(id: item.id) { task in
-                            if task.status == .downloading {
-                                task.downloadedBytes = snapDownloaded
-                                if resolvedTotal > 0 { task.totalBytes = resolvedTotal }
-                                task.speedBytesPerSec = speed
+                        let elapsed = Date().timeIntervalSince(lastReport)
+                        if elapsed >= 0.25 {
+                            let speed = Double(windowBytes) / elapsed
+                            let snapDownloaded = downloaded
+                            if let onProgress {
+                                onProgress(snapDownloaded, resolvedTotal, speed)
+                            } else {
+                                updateTask(id: item.id) { task in
+                                    if task.status == .downloading {
+                                        task.downloadedBytes = snapDownloaded
+                                        if resolvedTotal > 0 { task.totalBytes = resolvedTotal }
+                                        task.speedBytesPerSec = speed
+                                    }
+                                }
                             }
+                            lastReport = Date()
+                            windowBytes = 0
                         }
-                        lastReport = Date()
-                        windowBytes = 0
+                    }
+                }
+
+                if !buffer.isEmpty {
+                    try writer.write(contentsOf: buffer)
+                    downloaded += Int64(buffer.count)
+                }
+                return
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if attempt == maxAttempts - 1 {
+                    throw error
+                }
+                let backoff = min(pow(2.0, Double(attempt)) + Double.random(in: 0.5...1.5), 30.0)
+                try await Task.sleep(nanoseconds: UInt64(backoff * 1_000_000_000))
+            }
+        }
+    }
+
+    // MARK: - Muxed Video + Audio Downloader (YouTube / DASH HD)
+
+    private func runMuxedDownload(item: DownloadTaskItem, audioURL: URL, maxConnections: Int) async throws {
+        let safeName = storage.sanitizedFilename(item.filename, fallbackExtension: "mp4")
+        let mp4Name = safeName.lowercased().hasSuffix(".mp4")
+            ? safeName
+            : URL(fileURLWithPath: safeName).deletingPathExtension().lastPathComponent + ".mp4"
+        let dest = storage.uniqueDestinationURL(category: .video, filename: mp4Name)
+
+        var videoItem = item
+        videoItem.pairedAudioURL = nil
+        var audioItem = item
+        audioItem.url = audioURL
+        audioItem.pairedAudioURL = nil
+
+        async let vProbeTask = probeRemoteResource(item: videoItem)
+        async let aProbeTask = probeRemoteResource(item: audioItem)
+        let vProbe = try await vProbeTask
+        let aProbe = try await aProbeTask
+
+        let vTotal = max(0, vProbe.totalSize)
+        let aTotal = max(0, aProbe.totalSize)
+        let combinedTotal = vTotal + aTotal
+
+        updateTask(id: item.id) { task in
+            task.filename = dest.url.lastPathComponent
+            task.localRelativePath = dest.relativePath
+            if combinedTotal > 0 {
+                task.totalBytes = combinedTotal
+            }
+        }
+
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("getly_mux_\(item.id.uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let tmpVideo = tmpDir.appendingPathComponent("video.mp4")
+        let tmpAudio = tmpDir.appendingPathComponent("audio.m4a")
+
+        // 1. Download video track
+        try await downloadTrack(
+            url: item.url,
+            item: videoItem,
+            destinationURL: tmpVideo,
+            probe: vProbe,
+            maxConnections: maxConnections
+        ) { [weak self] downloaded, _, speed in
+            Task { @MainActor [weak self] in
+                self?.updateTask(id: item.id) { task in
+                    if task.status == .downloading {
+                        task.downloadedBytes = downloaded
+                        task.speedBytesPerSec = speed
                     }
                 }
             }
+        }
 
-            if !buffer.isEmpty {
-                try writer.write(contentsOf: buffer)
-                downloaded += Int64(buffer.count)
+        let actualVideoBytes = (try? FileManager.default.attributesOfItem(atPath: tmpVideo.path)[.size] as? NSNumber)?.int64Value ?? vTotal
+
+        // 2. Download audio track
+        try await downloadTrack(
+            url: audioURL,
+            item: audioItem,
+            destinationURL: tmpAudio,
+            probe: aProbe,
+            maxConnections: maxConnections
+        ) { [weak self] downloaded, _, speed in
+            Task { @MainActor [weak self] in
+                self?.updateTask(id: item.id) { task in
+                    if task.status == .downloading {
+                        task.downloadedBytes = actualVideoBytes + downloaded
+                        task.speedBytesPerSec = speed
+                    }
+                }
             }
-            return
+        }
+
+        try Task.checkCancellation()
+
+        // 3. Lossless AVFoundation passthrough remux into single playable MP4
+        let composition = AVMutableComposition()
+        let videoAsset = AVURLAsset(url: tmpVideo)
+        let audioAsset = AVURLAsset(url: tmpAudio)
+
+        let videoTracks = try await videoAsset.loadTracks(withMediaType: .video)
+        let audioTracks = try await audioAsset.loadTracks(withMediaType: .audio)
+        let videoDuration = try await videoAsset.load(.duration)
+        let audioDuration = try await audioAsset.load(.duration)
+
+        guard let srcVideoTrack = videoTracks.first,
+              let compVideoTrack = composition.addMutableTrack(
+                withMediaType: .video,
+                preferredTrackID: kCMPersistentTrackID_Invalid
+              ) else {
+            throw NSError(
+                domain: "Getly.Mux",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Traccia video non valida durante il remux MP4."]
+            )
+        }
+        try compVideoTrack.insertTimeRange(CMTimeRange(start: .zero, duration: videoDuration), of: srcVideoTrack, at: .zero)
+        compVideoTrack.preferredTransform = try await srcVideoTrack.load(.preferredTransform)
+
+        if let srcAudioTrack = audioTracks.first,
+           let compAudioTrack = composition.addMutableTrack(
+                withMediaType: .audio,
+                preferredTrackID: kCMPersistentTrackID_Invalid
+           ) {
+            let muxDuration = CMTimeMinimum(videoDuration, audioDuration)
+            try compAudioTrack.insertTimeRange(CMTimeRange(start: .zero, duration: muxDuration), of: srcAudioTrack, at: .zero)
+        }
+
+        if FileManager.default.fileExists(atPath: dest.url.path) {
+            try? FileManager.default.removeItem(at: dest.url)
+        }
+
+        guard let exportSession = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough) else {
+            throw NSError(
+                domain: "Getly.Mux",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "Impossibile creare la sessione di remux MP4."]
+            )
+        }
+        exportSession.shouldOptimizeForNetworkUse = true
+        if #available(iOS 18.0, *) {
+            try await exportSession.export(to: dest.url, as: .mp4)
+        } else {
+            exportSession.outputURL = dest.url
+            exportSession.outputFileType = .mp4
+            await exportSession.export()
+            if exportSession.status != .completed {
+                throw exportSession.error ?? NSError(
+                    domain: "Getly.Mux",
+                    code: 3,
+                    userInfo: [NSLocalizedDescriptionKey: "Remux MP4 non riuscito."]
+                )
+            }
+        }
+
+        let finalSize = (try? FileManager.default.attributesOfItem(atPath: dest.url.path)[.size] as? NSNumber)?.int64Value ?? combinedTotal
+        updateTask(id: item.id) { task in
+            task.status = .completed
+            task.totalBytes = finalSize
+            task.downloadedBytes = finalSize
+            task.speedBytesPerSec = 0
+            task.completedAt = Date()
+        }
+        runningJobs.removeValue(forKey: item.id)
+    }
+
+    private func downloadTrack(
+        url: URL,
+        item: DownloadTaskItem,
+        destinationURL: URL,
+        probe: ProbeResult,
+        maxConnections: Int,
+        onProgress: @escaping @Sendable (Int64, Int64, Double) -> Void
+    ) async throws {
+        if probe.supportsRanges && probe.totalSize >= 2 * 1024 * 1024 && maxConnections > 1 {
+            try await downloadChunkedToURL(
+                url: url,
+                item: item,
+                destinationURL: destinationURL,
+                totalSize: probe.totalSize,
+                chunkCount: maxConnections,
+                onProgress: onProgress
+            )
+        } else {
+            try await downloadSingleStream(
+                url: url,
+                item: item,
+                destinationURL: destinationURL,
+                expectedSize: probe.totalSize,
+                onProgress: onProgress
+            )
+        }
+    }
+
+    private func downloadChunkedToURL(
+        url: URL,
+        item: DownloadTaskItem,
+        destinationURL: URL,
+        totalSize: Int64,
+        chunkCount: Int,
+        onProgress: @escaping @Sendable (Int64, Int64, Double) -> Void
+    ) async throws {
+        FileManager.default.createFile(atPath: destinationURL.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: destinationURL)
+        try handle.truncate(atOffset: UInt64(totalSize))
+        try handle.close()
+
+        let effectiveChunks = min(chunkCount, max(1, Int(totalSize / (512 * 1024))))
+        let chunkSize = totalSize / Int64(effectiveChunks)
+        let tracker = ChunkProgressTracker(taskID: item.id, totalSize: totalSize) { downloaded, speed in
+            onProgress(min(totalSize, downloaded), totalSize, speed)
+        }
+
+        var trackItem = item
+        trackItem.url = url
+
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for idx in 0..<effectiveChunks {
+                let start = Int64(idx) * chunkSize
+                let end = (idx == effectiveChunks - 1) ? (totalSize - 1) : ((Int64(idx + 1) * chunkSize) - 1)
+                group.addTask {
+                    try await self.downloadChunkRangeWithRetries(
+                        item: trackItem,
+                        destinationURL: destinationURL,
+                        startOffset: start,
+                        endOffset: end,
+                        tracker: tracker
+                    )
+                }
+            }
+            try await group.waitForAll()
         }
     }
 

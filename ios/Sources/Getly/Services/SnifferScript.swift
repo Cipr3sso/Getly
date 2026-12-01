@@ -15,11 +15,33 @@ public enum SnifferScript {
   var mediaExtRegex = /\.(mp4|m4v|mov|webm|mkv|m3u8|mpd|ts|flv|mp3|m4a|aac|flac|ogg|wav|opus|pdf|zip|rar|7z|epub|docx?|xlsx?|pptx?|ipa|dmg|iso)(?:$|\?|#)/i;
   var imageExtRegex = /\.(jpe?g|png|webp|gif|heic|avif)(?:$|\?|#)/i;
 
+  function isJunkOrFragment(url, mime) {
+    var lower = String(url || "").toLowerCase();
+    var m = String(mime || "").toLowerCase();
+    if (lower.indexOf("blob:") === 0 || lower.indexOf("data:") === 0) return true;
+    if (lower.indexOf("googlevideo.com/videoplayback") !== -1) {
+      if (lower.indexOf("range=") !== -1 || lower.indexOf("rbuf=") !== -1) return true;
+    }
+    if (/\.(m4s|vtt|srt|html?|jsx?|css|json)(?:$|\?|#)/i.test(lower)) return true;
+    if (
+      m.indexOf("text/html") !== -1 ||
+      m.indexOf("application/javascript") !== -1 ||
+      m.indexOf("text/javascript") !== -1 ||
+      m.indexOf("text/css") !== -1 ||
+      m.indexOf("application/json") !== -1 ||
+      m.indexOf("text/vtt") !== -1
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   function postResource(payload) {
     try {
       if (!payload || !payload.url) return;
       var url = String(payload.url);
       if (url.indexOf("http://") !== 0 && url.indexOf("https://") !== 0) return;
+      if (isJunkOrFragment(url, payload.mimeType || "")) return;
 
       var key = url.split("#")[0];
       var sig = key + "|" + (payload.contentLength || "") + "|" + (payload.mimeType || "");
@@ -274,4 +296,6 @@ public enum SnifferScript {
   return { title: title, markdown: lines.join("\n") };
 })();
 """#
+
+    public static let extractYouTubePlayerResponseScript = "JSON.stringify(window.ytInitialPlayerResponse || null)"
 }

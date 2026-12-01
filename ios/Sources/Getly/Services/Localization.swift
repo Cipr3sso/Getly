@@ -38,6 +38,12 @@ public struct L10n: Sendable {
     public var openTabs: String { t("Schede aperte", "Open Tabs") }
     public var closeAllTabs: String { t("Chiudi tutte", "Close All") }
     public var done: String { t("Fine", "Done") }
+    public var close: String { t("Chiudi", "Close") }
+    public var openInNewTab: String { t("Apri in una nuova scheda", "Open in New Tab") }
+    public var openInBackground: String { t("Apri in sfondo", "Open in Background") }
+    public var downloadLink: String { t("Scarica link", "Download Link") }
+    public var copyLink: String { t("Copia link", "Copy Link") }
+    public var linkCopied: String { t("Link copiato", "Link copied") }
 
     // Sniffer sheet
     public var snifferTitle: String { t("Risorse rilevate", "Detected Resources") }
@@ -102,4 +108,30 @@ public struct L10n: Sendable {
             "All files are saved in \"On My iPhone -> Getly -> GetlyDownloads\"."
         )
     }
+
+    // Torrents & VPN Shield
+    public var sectionTorrentVPN: String { t("Torrent & VPN Shield", "Torrent & VPN Shield") }
+    public var labelRequireVPN: String { t("Richiedi VPN attiva per i Torrent (Kill-Switch)", "Require Active VPN for Torrents (Kill-Switch)") }
+    public var labelVPNStatus: String { t("Stato VPN", "VPN Status") }
+    public var vpnActive: String { t("VPN Attiva", "VPN Active") }
+    public var vpnInactive: String { t("VPN non attiva", "VPN Inactive") }
+    public var refreshVPN: String { t("Aggiorna stato VPN", "Refresh VPN Status") }
+    public var vpnShieldBlockedMsg: String {
+        t(
+            "Torrent bloccato da VPN Shield: attiva una VPN prima di avviare download P2P (o disattiva il blocco nelle Impostazioni).",
+            "Torrent blocked by VPN Shield: connect a VPN before starting P2P downloads (or disable the guard in Settings)."
+        )
+    }
+    public var vpnKillSwitchPausedMsg: String {
+        t(
+            "VPN disconnessa: Torrent messi in pausa automaticamente dal Kill-Switch.",
+            "VPN disconnected: Torrents paused automatically by Kill-Switch."
+        )
+    }
+    public var addURLOrMagnetTitle: String { t("Nuovo URL o link Magnet", "New URL or Magnet Link") }
+    public var addURLOrMagnetPlaceholder: String { t("https://... oppure magnet:?xt=urn:btih:...", "https://... or magnet:?xt=urn:btih:...") }
+    public var importTorrentFile: String { t("Importa file .torrent", "Import .torrent File") }
+    public var torrentSectionTitle: String { t("Torrent / P2P", "Torrent / P2P") }
+    public var peersLabel: String { t("Peer", "Peers") }
+    public var seedsLabel: String { t("Seed", "Seeds") }
 }

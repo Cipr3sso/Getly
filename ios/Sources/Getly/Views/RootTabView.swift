@@ -19,7 +19,7 @@ public struct RootTabView: View {
                 .tabItem {
                     Label(l10n.tabDownloads, systemImage: "arrow.down.circle.fill")
                 }
-                .badge(engine.activeCount)
+                .badge(engine.activeCount + TorrentManager.shared.activeCount)
 
             SettingsView(controller: controller)
                 .tabItem {

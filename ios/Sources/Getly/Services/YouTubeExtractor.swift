@@ -1,0 +1,331 @@
+import Foundation
+
+public enum YouTubeExtractor {
+    private struct InnertubeClient {
+        let context: [String: Any]
+        let userAgent: String
+    }
+
+    private static let androidVRClient = InnertubeClient(
+        context: [
+            "client": [
+                "clientName": "ANDROID_VR",
+                "clientVersion": "1.60.19",
+                "deviceMake": "Oculus",
+                "deviceModel": "Quest 3",
+                "androidSdkVersion": 32,
+                "osName": "Android",
+                "osVersion": "12L",
+                "hl": "en",
+                "gl": "US"
+            ]
+        ],
+        userAgent: "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+    )
+
+    private static let iosClient = InnertubeClient(
+        context: [
+            "client": [
+                "clientName": "IOS",
+                "clientVersion": "19.45.4",
+                "deviceMake": "Apple",
+                "deviceModel": "iPhone16,2",
+                "osName": "iPhone",
+                "osVersion": "18.1.0.22B83",
+                "hl": "en",
+                "gl": "US"
+            ]
+        ],
+        userAgent: "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1 like Mac OS X;)"
+    )
+
+    public static func isYouTubeURL(_ url: URL) -> Bool {
+        extractVideoID(from: url) != nil || {
+            let host = (url.host ?? "").lowercased()
+            return host.contains("youtube.com") || host == "youtu.be"
+        }()
+    }
+
+    public static func extractVideoID(from url: URL) -> String? {
+        guard let host = url.host?.lowercased() else { return nil }
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+
+        if host == "youtu.be" || host == "www.youtu.be" {
+            let id = url.pathComponents.dropFirst().first
+            return validVideoID(id)
+        }
+
+        guard host == "youtube.com" || host.hasSuffix(".youtube.com") else {
+            return nil
+        }
+
+        if let v = components?.queryItems?.first(where: { $0.name == "v" })?.value,
+           let valid = validVideoID(v) {
+            return valid
+        }
+
+        let parts = url.pathComponents.filter { $0 != "/" }
+        if parts.count >= 2 {
+            let prefix = parts[0].lowercased()
+            if prefix == "shorts" || prefix == "embed" || prefix == "live" || prefix == "v" {
+                return validVideoID(parts[1])
+            }
+        }
+        return nil
+    }
+
+    private static func validVideoID(_ candidate: String?) -> String? {
+        guard let raw = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+              raw.count >= 8 && raw.count <= 20 else {
+            return nil
+        }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
+        guard raw.unicodeScalars.allSatisfy({ allowed.contains($0) }) else {
+            return nil
+        }
+        return raw
+    }
+
+    public static func extract(
+        videoID: String,
+        pageURL: URL,
+        cookieHeader: String?,
+        fallbackPlayerJSON: String?
+    ) async -> [DetectedMedia] {
+        for client in [androidVRClient, iosClient] {
+            if let playerDict = await fetchInnertubePlayer(videoID: videoID, client: client, cookieHeader: cookieHeader) {
+                let results = parseStreamingData(
+                    playerDict: playerDict,
+                    videoID: videoID,
+                    pageURL: pageURL,
+                    userAgent: client.userAgent,
+                    cookieHeader: cookieHeader
+                )
+                if !results.isEmpty {
+                    return results
+                }
+            }
+        }
+
+        if let jsonStr = fallbackPlayerJSON,
+           let data = jsonStr.data(using: .utf8),
+           let playerDict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            let ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+            let results = parseStreamingData(
+                playerDict: playerDict,
+                videoID: videoID,
+                pageURL: pageURL,
+                userAgent: ua,
+                cookieHeader: cookieHeader
+            )
+            if !results.isEmpty {
+                return results
+            }
+        }
+
+        return []
+    }
+
+    private static func fetchInnertubePlayer(
+        videoID: String,
+        client: InnertubeClient,
+        cookieHeader: String?
+    ) async -> [String: Any]? {
+        guard let apiURL = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else {
+            return nil
+        }
+
+        let body: [String: Any] = [
+            "videoId": videoID,
+            "context": client.context,
+            "contentCheckOk": true,
+            "racyCheckOk": true
+        ]
+
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else {
+            return nil
+        }
+
+        var request = URLRequest(url: apiURL, timeoutInterval: 15)
+        request.httpMethod = "POST"
+        request.httpBody = bodyData
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(client.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("https://www.youtube.com", forHTTPHeaderField: "Origin")
+        request.setValue("https://www.youtube.com", forHTTPHeaderField: "Referer")
+        if let cookieHeader, !cookieHeader.isEmpty {
+            request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+        }
+
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return nil
+        }
+
+        return json
+    }
+
+    private static func parseStreamingData(
+        playerDict: [String: Any],
+        videoID: String,
+        pageURL: URL,
+        userAgent: String,
+        cookieHeader: String?
+    ) -> [DetectedMedia] {
+        guard let streamingData = playerDict["streamingData"] as? [String: Any] else {
+            return []
+        }
+
+        let videoDetails = playerDict["videoDetails"] as? [String: Any]
+        let rawTitle = (videoDetails?["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTitle = (rawTitle?.isEmpty == false) ? rawTitle! : "YouTube_\(videoID)"
+        let safeBaseName = FileStorageManager.shared.sanitizedFilename(cleanTitle)
+
+        let progressiveFormats = (streamingData["formats"] as? [[String: Any]]) ?? []
+        let adaptiveFormats = (streamingData["adaptiveFormats"] as? [[String: Any]]) ?? []
+
+        // Pick best direct AAC M4A audio stream for lossless muxing with HD adaptive MP4
+        var bestAudioURL: URL?
+        var bestAudioBitrate = -1
+        var bestAudioSize: Int64?
+
+        for fmt in adaptiveFormats {
+            let mime = (fmt["mimeType"] as? String ?? "").lowercased()
+            guard mime.contains("audio/mp4") || mime.contains("mp4a") else { continue }
+            guard let urlStr = fmt["url"] as? String, let url = URL(string: urlStr) else { continue }
+            let bitrate = (fmt["bitrate"] as? Int) ?? (fmt["averageBitrate"] as? Int) ?? 0
+            if bitrate > bestAudioBitrate {
+                bestAudioBitrate = bitrate
+                bestAudioURL = url
+                if let cl = fmt["contentLength"] as? String, let parsed = Int64(cl) {
+                    bestAudioSize = parsed
+                } else if let clNum = fmt["contentLength"] as? NSNumber {
+                    bestAudioSize = clNum.int64Value
+                }
+            }
+        }
+
+        var results: [DetectedMedia] = []
+        var seenHeights = Set<Int>()
+
+        // 1. Direct H.264 MP4 adaptive streams (HD 1080p/720p/480p paired with AAC audio for lossless remux)
+        if let audioURL = bestAudioURL {
+            let mp4VideoStreams = adaptiveFormats.compactMap { fmt -> (height: Int, bitrate: Int, size: Int64?, url: URL)? in
+                let mime = (fmt["mimeType"] as? String ?? "").lowercased()
+                guard mime.contains("video/mp4") && mime.contains("avc1") else { return nil }
+                guard let urlStr = fmt["url"] as? String, let url = URL(string: urlStr) else { return nil }
+                let height = (fmt["height"] as? Int) ?? 0
+                let bitrate = (fmt["bitrate"] as? Int) ?? 0
+                let size: Int64? = {
+                    if let cl = fmt["contentLength"] as? String { return Int64(cl) }
+                    if let clNum = fmt["contentLength"] as? NSNumber { return clNum.int64Value }
+                    return nil
+                }()
+                return (height, bitrate, size, url)
+            }
+            .sorted { ($0.height, $0.bitrate) > ($1.height, $1.bitrate) }
+
+            for stream in mp4VideoStreams where stream.height >= 360 {
+                if seenHeights.contains(stream.height) { continue }
+                seenHeights.insert(stream.height)
+                let combinedSize: Int64? = {
+                    if let vs = stream.size, let asz = bestAudioSize { return vs + asz }
+                    return stream.size
+                }()
+                results.append(
+                    DetectedMedia(
+                        url: stream.url,
+                        title: cleanTitle,
+                        filename: "\(safeBaseName)_\(stream.height)p.mp4",
+                        category: .video,
+                        mimeType: "video/mp4",
+                        contentLength: combinedSize,
+                        sourceKind: "youtube",
+                        referer: pageURL.absoluteString,
+                        userAgent: userAgent,
+                        cookieHeader: cookieHeader,
+                        isHLS: false,
+                        qualityLabel: "\(stream.height)p MP4",
+                        pairedAudioURL: audioURL
+                    )
+                )
+                if results.count >= 3 { break }
+            }
+        }
+
+        // 2. Direct muxed progressive MP4 streams (usually 360p/720p single-file MP4 with audio)
+        for fmt in progressiveFormats {
+            let mime = (fmt["mimeType"] as? String ?? "").lowercased()
+            guard mime.contains("video/mp4"),
+                  let urlStr = fmt["url"] as? String,
+                  let url = URL(string: urlStr) else { continue }
+            let height = (fmt["height"] as? Int) ?? 360
+            let size: Int64? = {
+                if let cl = fmt["contentLength"] as? String { return Int64(cl) }
+                if let clNum = fmt["contentLength"] as? NSNumber { return clNum.int64Value }
+                return nil
+            }()
+            results.append(
+                DetectedMedia(
+                    url: url,
+                    title: cleanTitle,
+                    filename: "\(safeBaseName)_\(height)p.mp4",
+                    category: .video,
+                    mimeType: "video/mp4",
+                    contentLength: size,
+                    sourceKind: "youtube",
+                    referer: pageURL.absoluteString,
+                    userAgent: userAgent,
+                    cookieHeader: cookieHeader,
+                    isHLS: false,
+                    qualityLabel: "\(height)p Fast"
+                )
+            )
+        }
+
+        // 3. HLS fallback if no MP4 URLs were returned
+        if results.isEmpty,
+           let hlsStr = streamingData["hlsManifestUrl"] as? String,
+           let hlsURL = URL(string: hlsStr) {
+            results.append(
+                DetectedMedia(
+                    url: hlsURL,
+                    title: cleanTitle,
+                    filename: "\(safeBaseName).mp4",
+                    category: .video,
+                    mimeType: "application/x-mpegURL",
+                    sourceKind: "youtube-hls",
+                    referer: pageURL.absoluteString,
+                    userAgent: userAgent,
+                    cookieHeader: cookieHeader,
+                    isHLS: true,
+                    qualityLabel: "HLS HD"
+                )
+            )
+        }
+
+        // 4. Audio-only M4A option
+        if let audioURL = bestAudioURL {
+            results.append(
+                DetectedMedia(
+                    url: audioURL,
+                    title: cleanTitle,
+                    filename: "\(safeBaseName).m4a",
+                    category: .audio,
+                    mimeType: "audio/mp4",
+                    contentLength: bestAudioSize,
+                    sourceKind: "youtube-audio",
+                    referer: pageURL.absoluteString,
+                    userAgent: userAgent,
+                    cookieHeader: cookieHeader,
+                    isHLS: false,
+                    qualityLabel: "Audio M4A"
+                )
+            )
+        }
+
+        return results
+    }
+}
