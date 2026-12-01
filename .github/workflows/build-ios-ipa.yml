@@ -1,0 +1,40 @@
+name: Build Getly iOS (.ipa)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'ios/**'
+      - '.github/workflows/build-ios-ipa.yml'
+
+jobs:
+  build-ios:
+    name: Build Unsigned Getly.ipa (macOS + xtool)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install xtool via Homebrew
+        run: |
+          brew install xtool-org/tap/xtool
+          xtool --version
+
+      - name: Verify Xcode and iPhoneOS SDK
+        run: |
+          xcode-select -p
+          xcrun -sdk iphoneos --show-sdk-path
+
+      - name: Build unsigned release IPA
+        working-directory: ios
+        run: |
+          xtool dev build -c release --ipa
+          ls -lh xtool/
+
+      - name: Upload Getly.ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Getly-iOS-unsigned-ipa
+          path: ios/xtool/*.ipa
+          if-no-files-found: error

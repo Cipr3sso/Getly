@@ -63,3 +63,8 @@ Thumbs.db
 # Local developer walkthrough
 WALKTHROUGH.md
 
+# iOS / xtool build outputs
+ios/.build/
+ios/xtool/
+
+
