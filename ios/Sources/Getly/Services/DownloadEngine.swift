@@ -567,11 +567,14 @@ public final class DownloadEngine {
             : URL(fileURLWithPath: safeName).deletingPathExtension().lastPathComponent + ".mp4"
         let dest = storage.uniqueDestinationURL(category: .video, filename: mp4Name)
 
-        var videoItem = item
-        videoItem.pairedAudioURL = nil
-        var audioItem = item
-        audioItem.url = audioURL
-        audioItem.pairedAudioURL = nil
+        var mutableVideoItem = item
+        mutableVideoItem.pairedAudioURL = nil
+        let videoItem = mutableVideoItem
+
+        var mutableAudioItem = item
+        mutableAudioItem.url = audioURL
+        mutableAudioItem.pairedAudioURL = nil
+        let audioItem = mutableAudioItem
 
         async let vProbeTask = probeRemoteResource(item: videoItem)
         async let aProbeTask = probeRemoteResource(item: audioItem)

@@ -200,7 +200,8 @@ public final class TorrentManager {
             let params = try AddTorrentParams.fromMagnet(uri.trimmingCharacters(in: .whitespacesAndNewlines), savePath: savePath)
             let session = await ensureSession()
             let handle = try await session.addTorrent(params)
-            pauseNotes.removeValue(forKey: handle.infoHash.description)
+            let hashHex = await handle.infoHash.description
+            pauseNotes.removeValue(forKey: hashHex)
             try await handle.start()
             return true
         } catch {
@@ -238,7 +239,8 @@ public final class TorrentManager {
             let params = try AddTorrentParams.fromFile(tmpFile.path, savePath: savePath)
             let session = await ensureSession()
             let handle = try await session.addTorrent(params)
-            pauseNotes.removeValue(forKey: handle.infoHash.description)
+            let hashHex = await handle.infoHash.description
+            pauseNotes.removeValue(forKey: hashHex)
             try await handle.start()
             return true
         } catch {
