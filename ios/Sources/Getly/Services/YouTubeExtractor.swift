@@ -136,6 +136,42 @@ public enum YouTubeExtractor {
         return []
     }
 
+    public static func refreshStreamURLs(
+        videoID: String,
+        qualityLabel: String?,
+        isAudioOnly: Bool
+    ) async -> (url: URL, pairedAudioURL: URL?, userAgent: String?)? {
+        guard let pageURL = URL(string: "https://www.youtube.com/watch?v=\(videoID)") else {
+            return nil
+        }
+        let items = await extract(
+            videoID: videoID,
+            pageURL: pageURL,
+            cookieHeader: nil,
+            fallbackPlayerJSON: nil
+        )
+        guard !items.isEmpty else { return nil }
+
+        if isAudioOnly {
+            if let audioItem = items.first(where: { $0.category == .audio }) {
+                return (audioItem.url, nil, audioItem.userAgent)
+            }
+            if let pairedAudio = items.first(where: { $0.pairedAudioURL != nil }) {
+                return (pairedAudio.pairedAudioURL!, nil, pairedAudio.userAgent)
+            }
+            return nil
+        }
+
+        if let qualityLabel,
+           let matched = items.first(where: { $0.category == .video && $0.qualityLabel == qualityLabel }) {
+            return (matched.url, matched.pairedAudioURL, matched.userAgent)
+        }
+        if let firstVideo = items.first(where: { $0.category == .video }) {
+            return (firstVideo.url, firstVideo.pairedAudioURL, firstVideo.userAgent)
+        }
+        return nil
+    }
+
     private static func fetchInnertubePlayer(
         videoID: String,
         client: InnertubeClient
@@ -257,7 +293,8 @@ public enum YouTubeExtractor {
                         cookieHeader: cookieHeader,
                         isHLS: false,
                         qualityLabel: "\(stream.res)p MP4",
-                        pairedAudioURL: audioURL
+                        pairedAudioURL: audioURL,
+                        youtubeVideoID: videoID
                     )
                 )
                 if results.count >= 3 { break }
@@ -291,7 +328,8 @@ public enum YouTubeExtractor {
                     userAgent: userAgent,
                     cookieHeader: cookieHeader,
                     isHLS: false,
-                    qualityLabel: "\(shortEdge)p Fast"
+                    qualityLabel: "\(shortEdge)p Fast",
+                    youtubeVideoID: videoID
                 )
             )
         }
@@ -312,7 +350,8 @@ public enum YouTubeExtractor {
                     userAgent: userAgent,
                     cookieHeader: cookieHeader,
                     isHLS: true,
-                    qualityLabel: "HLS HD"
+                    qualityLabel: "HLS HD",
+                    youtubeVideoID: videoID
                 )
             )
         }
@@ -332,7 +371,8 @@ public enum YouTubeExtractor {
                     userAgent: userAgent,
                     cookieHeader: cookieHeader,
                     isHLS: false,
-                    qualityLabel: "Audio M4A"
+                    qualityLabel: "Audio M4A",
+                    youtubeVideoID: videoID
                 )
             )
         }

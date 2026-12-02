@@ -162,7 +162,7 @@ public struct DownloadsListView: View {
             } message: {
                 Text(alertMessage ?? torrentManager.lastAlertMessage ?? "")
             }
-            .fullScreenCover(item: $previewItem) { item in
+            .sheet(item: $previewItem) { item in
                 FilePreviewSheet(fileURL: item.url)
             }
             .onAppear {

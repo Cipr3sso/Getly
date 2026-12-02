@@ -1,4 +1,4 @@
-import AVKit
+import AVFoundation
 import QuickLook
 import SwiftUI
 import UIKit
@@ -15,21 +15,12 @@ public struct PreviewURLItem: Identifiable, Hashable {
 public struct FilePreviewSheet: View {
     public let fileURL: URL
     @Environment(\.dismiss) private var dismiss
-    @State private var player: AVPlayer?
 
     private var settings: AppSettings { AppSettings.shared }
     private var l10n: L10n { settings.l10n }
 
-    private static let mediaExtensions: Set<String> = [
-        "mp4", "mov", "m4v", "m4a", "mp3", "aac", "wav"
-    ]
-
     public init(fileURL: URL) {
         self.fileURL = fileURL
-    }
-
-    private var isMediaFile: Bool {
-        Self.mediaExtensions.contains(fileURL.pathExtension.lowercased())
     }
 
     private var formattedFileSize: String {
@@ -65,8 +56,6 @@ public struct FilePreviewSheet: View {
                 .accessibilityLabel(l10n.share)
 
                 Button {
-                    player?.pause()
-                    player = nil
                     dismiss()
                 } label: {
                     Image(systemName: "xmark")
@@ -86,23 +75,12 @@ public struct FilePreviewSheet: View {
                 Divider()
             }
 
-            if isMediaFile {
-                VideoPlayer(player: player)
-                    .background(Color.black)
-                    .ignoresSafeArea(edges: .bottom)
-                    .onAppear {
-                        let avPlayer = AVPlayer(url: fileURL)
-                        self.player = avPlayer
-                        avPlayer.play()
-                    }
-                    .onDisappear {
-                        player?.pause()
-                        player = nil
-                    }
-            } else {
-                QuickLookPreview(fileURL: fileURL)
-                    .ignoresSafeArea(edges: .bottom)
-            }
+            QuickLookPreview(fileURL: fileURL)
+                .ignoresSafeArea(edges: .bottom)
+        }
+        .presentationDragIndicator(.visible)
+        .onAppear {
+            AudioSessionManager.configurePlayback()
         }
         .background(Color(.systemBackground))
         .tint(settings.accentPalette.primaryColor)

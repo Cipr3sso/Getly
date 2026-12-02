@@ -1,5 +1,14 @@
+import AVFoundation
 import SwiftUI
 import UIKit
+
+public enum AudioSessionManager {
+    public static func configurePlayback() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default)
+        try? session.setActive(true)
+    }
+}
 
 private final class BackgroundCompletionBox: @unchecked Sendable {
     let handler: () -> Void
@@ -30,6 +39,7 @@ public struct GetlyApp: App {
     @UIApplicationDelegateAdaptor(GetlyAppDelegate.self) private var appDelegate
 
     public init() {
+        AudioSessionManager.configurePlayback()
         _ = DownloadEngine.shared
     }
 

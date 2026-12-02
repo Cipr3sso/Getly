@@ -43,6 +43,8 @@ public struct DownloadTaskItem: Identifiable, Codable, Sendable, Hashable {
     public var isHLS: Bool
     public var chunkCount: Int
     public var pairedAudioURL: URL?
+    public var youtubeVideoID: String?
+    public var qualityLabel: String?
 
     public init(
         id: UUID = UUID(),
@@ -62,7 +64,9 @@ public struct DownloadTaskItem: Identifiable, Codable, Sendable, Hashable {
         cookieHeader: String? = nil,
         isHLS: Bool = false,
         chunkCount: Int = 1,
-        pairedAudioURL: URL? = nil
+        pairedAudioURL: URL? = nil,
+        youtubeVideoID: String? = nil,
+        qualityLabel: String? = nil
     ) {
         self.id = id
         self.url = url
@@ -82,6 +86,8 @@ public struct DownloadTaskItem: Identifiable, Codable, Sendable, Hashable {
         self.isHLS = isHLS
         self.chunkCount = chunkCount
         self.pairedAudioURL = pairedAudioURL
+        self.youtubeVideoID = youtubeVideoID
+        self.qualityLabel = qualityLabel
     }
 
     public var progress: Double {

@@ -52,6 +52,15 @@ public final class BrowserTab: Identifiable {
             if existing.pairedAudioURL == nil, let a = item.pairedAudioURL {
                 existing.pairedAudioURL = a
             }
+            if item.category == .audio && existing.category != .audio {
+                existing.category = .audio
+            }
+            if existing.filename.lowercased().hasPrefix("playlist.") && !item.filename.lowercased().hasPrefix("playlist.") {
+                existing.filename = item.filename
+            }
+            if existing.youtubeVideoID == nil, let ytID = item.youtubeVideoID {
+                existing.youtubeVideoID = ytID
+            }
             detectedItems[index] = existing
             return
         }
