@@ -531,13 +531,14 @@ public final class DownloadEngine {
                     writeOffset: startOffset,
                     truncateIfZeroOffset: startOffset == 0
                 ) { [weak self] delta in
+                    let engine = self
                     Task {
                         if let snap = await speedState.record(delta: delta) {
                             if let onProgress {
                                 onProgress(snap.downloaded, snap.total, snap.speed)
-                            } else {
+                            } else if let engine {
                                 await MainActor.run {
-                                    self?.updateTask(id: item.id) { task in
+                                    engine.updateTask(id: item.id) { task in
                                         if task.status == .downloading {
                                             task.downloadedBytes = snap.downloaded
                                             if snap.total > 0 { task.totalBytes = snap.total }
@@ -1220,14 +1221,14 @@ public final class DownloadEngine {
         }
     }
 
-    private static func hlsSequenceIV(sequence: Int) -> Data {
+    nonisolated private static func hlsSequenceIV(sequence: Int) -> Data {
         var bigEndian = UInt64(max(0, sequence)).bigEndian
         var iv = Data(repeating: 0, count: 8)
         withUnsafeBytes(of: &bigEndian) { iv.append(contentsOf: $0) }
         return iv
     }
 
-    private static func decryptAES128(data: Data, key: Data, iv: Data) -> Data? {
+    nonisolated private static func decryptAES128(data: Data, key: Data, iv: Data) -> Data? {
         guard key.count == kCCKeySizeAES128, iv.count == kCCBlockSizeAES128 else {
             return nil
         }
@@ -1686,7 +1687,7 @@ private final class DirectStreamRouter: NSObject, URLSessionDataDelegate, @unche
         var writeOffset: Int64
         let truncateIfZeroOffset: Bool
         let onBytesProgress: (@Sendable (Int64) -> Void)?
-        var continuation: CheckedThrowingContinuation<StreamResult, Error>?
+        var continuation: CheckedContinuation<StreamResult, Error>?
         var fileHandle: FileHandle?
         var statusCode: Int = 200
         var resetToZero: Bool = false
@@ -1699,7 +1700,7 @@ private final class DirectStreamRouter: NSObject, URLSessionDataDelegate, @unche
             writeOffset: Int64,
             truncateIfZeroOffset: Bool,
             onBytesProgress: (@Sendable (Int64) -> Void)?,
-            continuation: CheckedThrowingContinuation<StreamResult, Error>
+            continuation: CheckedContinuation<StreamResult, Error>
         ) {
             self.task = task
             self.destinationURL = destinationURL
