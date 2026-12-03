@@ -45,6 +45,13 @@ def get_app_data_dir() -> Path:
     return app_data_dir
 
 
+def get_logs_dir() -> Path:
+    """Returns the persistent logs directory (%LOCALAPPDATA%\\Getly\\logs)."""
+    logs_dir = get_app_data_dir() / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    return logs_dir
+
+
 def get_default_download_dir() -> Path:
     """Returns the default download directory (~/Downloads/Getly)."""
     download_dir = Path.home() / "Downloads" / "Getly"

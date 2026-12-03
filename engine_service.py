@@ -12,6 +12,7 @@ import argparse
 import asyncio
 import json
 import logging
+from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 import signal
@@ -28,13 +29,33 @@ from core.network.interface_detector import InterfaceDetector
 from core.network.session_pool import MultiInterfaceSessionPool
 from core.scheduler.queue_manager import QueueManager
 from core.scheduler.state_store import StateStore
-from core.system.paths import get_database_path
+from core.system.paths import get_database_path, get_logs_dir
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] [%(name)s] %(message)s",
-    datefmt="%H:%M:%S",
-)
+
+def _configure_logging() -> None:
+    handlers: list[logging.Handler] = [logging.StreamHandler()]
+    try:
+        log_path = get_logs_dir() / "engine.log"
+        handlers.append(
+            RotatingFileHandler(
+                log_path,
+                maxBytes=2 * 1024 * 1024,
+                backupCount=1,
+                encoding="utf-8",
+            )
+        )
+    except Exception:
+        pass
+
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] [%(name)s] %(message)s",
+        datefmt="%H:%M:%S",
+        handlers=handlers,
+    )
+
+
+_configure_logging()
 logger = logging.getLogger("getly.engine_service")
 
 

@@ -1,3 +1,4 @@
+using Getly.UI.Services;
 using Microsoft.UI.Xaml;
 
 namespace Getly.UI;
@@ -9,6 +10,8 @@ public partial class App : Application
     public App()
     {
         InitializeComponent();
+        UnhandledException += (_, e) =>
+            AppLogger.Error("XamlUnhandled", $"Message={e.Message}", e.Exception);
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)

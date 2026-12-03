@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -22,6 +23,15 @@ public partial class MainViewModel : ObservableObject
     private readonly DispatcherQueue? _dispatcherQueue;
     private readonly Dictionary<string, TaskItemViewModel> _taskIndex = new();
     private readonly Dictionary<string, NetworkAdapterItemViewModel> _adapterIndex = new();
+    private readonly object _telemetryLock = new();
+    private TelemetryStatsDto? _pendingStats;
+    private readonly Dictionary<string, TaskItemDto> _pendingTaskDeltas = new(StringComparer.Ordinal);
+    private bool _telemetryDrainScheduled;
+    private long _telemetryTicksReceived;
+    private long _telemetryTicksCoalesced;
+    private int _taskCountSnapshot;
+    private int _filteredCountSnapshot;
+    private int _isBackendConnectedSnapshot;
 
     public ObservableCollection<TaskItemViewModel> Tasks { get; } = [];
     public ObservableCollection<TaskItemViewModel> FilteredTasks { get; } = [];
@@ -227,8 +237,18 @@ public partial class MainViewModel : ObservableObject
 
         LoadSettings();
 
-        _ipcClient.OnConnected += () => RunOnUI(() => IsBackendConnected = true);
-        _ipcClient.OnDisconnected += () => RunOnUI(() => IsBackendConnected = false);
+        _ipcClient.OnConnected += () =>
+        {
+            Volatile.Write(ref _isBackendConnectedSnapshot, 1);
+            AppLogger.Info("IPC", "Connected to engine.");
+            RunOnUI(() => IsBackendConnected = true);
+        };
+        _ipcClient.OnDisconnected += () =>
+        {
+            Volatile.Write(ref _isBackendConnectedSnapshot, 0);
+            AppLogger.Warn("IPC", "Disconnected from engine.");
+            RunOnUI(() => IsBackendConnected = false);
+        };
         _ipcClient.OnTelemetryReceived += HandleTelemetryTick;
     }
 
@@ -294,6 +314,7 @@ public partial class MainViewModel : ObservableObject
         }
         catch (Exception ex)
         {
+            AppLogger.Error("Init", "InitializeAsync failed", ex);
             StatusMessage = $"Errore inizializzazione: {ex.Message}";
         }
     }
@@ -303,100 +324,110 @@ public partial class MainViewModel : ObservableObject
 
     public void ApplyFilters()
     {
-        var query = SearchText.Trim();
-        var category = SelectedNavCategory;
-
-        var filtered = Tasks.Where(t =>
+        AppLogger.SetUiBreadcrumb("ApplyFilters");
+        try
         {
-            // Category / Tab filter
-            bool catMatch = category switch
+            var query = SearchText.Trim();
+            var category = SelectedNavCategory;
+
+            var filtered = Tasks.Where(t =>
             {
-                "DOWNLOADING" => (t.IsActive || t.IsPendingConfirmation || string.Equals(t.Status, "PENDING", StringComparison.OrdinalIgnoreCase)) && !t.IsDeleted,
-                "COMPLETED" => t.IsCompleted && !t.IsDeleted,
-                "TORRENT" => t.IsTorrent && !t.IsDeleted,
-                "DELETED" => t.IsDeleted,
-                _ => !t.IsDeleted // "ALL"
+                // Category / Tab filter
+                bool catMatch = category switch
+                {
+                    "DOWNLOADING" => (t.IsActive || t.IsPendingConfirmation || string.Equals(t.Status, "PENDING", StringComparison.OrdinalIgnoreCase)) && !t.IsDeleted,
+                    "COMPLETED" => t.IsCompleted && !t.IsDeleted,
+                    "TORRENT" => t.IsTorrent && !t.IsDeleted,
+                    "DELETED" => t.IsDeleted,
+                    _ => !t.IsDeleted // "ALL"
+                };
+
+                if (!catMatch) return false;
+
+                // Search query filter
+                if (!string.IsNullOrEmpty(query))
+                {
+                    bool fnMatch = t.Filename.Contains(query, StringComparison.OrdinalIgnoreCase);
+                    bool urlMatch = t.Url.Contains(query, StringComparison.OrdinalIgnoreCase);
+                    bool tagMatch = t.Category.Contains(query, StringComparison.OrdinalIgnoreCase);
+                    return fnMatch || urlMatch || tagMatch;
+                }
+
+                return true;
+            });
+
+            IEnumerable<TaskItemViewModel> ordered = SortColumn.ToUpperInvariant() switch
+            {
+                "NAME" => IsSortDescending
+                    ? filtered.OrderByDescending(t => t.Filename, StringComparer.OrdinalIgnoreCase).ThenByDescending(t => t.CreatedAt)
+                    : filtered.OrderBy(t => t.Filename, StringComparer.OrdinalIgnoreCase).ThenByDescending(t => t.CreatedAt),
+                "CATEGORY" => IsSortDescending
+                    ? filtered.OrderByDescending(t => t.Category, StringComparer.OrdinalIgnoreCase).ThenByDescending(t => t.CreatedAt)
+                    : filtered.OrderBy(t => t.Category, StringComparer.OrdinalIgnoreCase).ThenByDescending(t => t.CreatedAt),
+                "SIZE" => IsSortDescending
+                    ? filtered.OrderByDescending(t => t.EffectiveSortSize).ThenByDescending(t => t.CreatedAt)
+                    : filtered.OrderBy(t => t.EffectiveSortSize).ThenByDescending(t => t.CreatedAt),
+                "STATUS" => IsSortDescending
+                    ? filtered.OrderByDescending(t => t.SpeedBps).ThenByDescending(t => t.StatusSortRank).ThenByDescending(t => t.CreatedAt)
+                    : filtered.OrderBy(t => t.SpeedBps).ThenBy(t => t.StatusSortRank).ThenByDescending(t => t.CreatedAt),
+                "PROGRESS" => IsSortDescending
+                    ? filtered.OrderByDescending(t => t.Progress).ThenByDescending(t => t.CreatedAt)
+                    : filtered.OrderBy(t => t.Progress).ThenByDescending(t => t.CreatedAt),
+                _ => IsSortDescending
+                    ? filtered.OrderByDescending(t => t.CreatedAt)
+                    : filtered.OrderBy(t => t.CreatedAt),
             };
 
-            if (!catMatch) return false;
+            var matching = ordered.ToList();
 
-            // Search query filter
-            if (!string.IsNullOrEmpty(query))
+            if (FilteredTasks.Count == matching.Count && FilteredTasks.SequenceEqual(matching))
             {
-                bool fnMatch = t.Filename.Contains(query, StringComparison.OrdinalIgnoreCase);
-                bool urlMatch = t.Url.Contains(query, StringComparison.OrdinalIgnoreCase);
-                bool tagMatch = t.Category.Contains(query, StringComparison.OrdinalIgnoreCase);
-                return fnMatch || urlMatch || tagMatch;
+                HasNoTasks = FilteredTasks.Count == 0;
+                return;
             }
 
-            return true;
-        });
+            var prevSelected = SelectedTask;
+            var targetSet = new System.Collections.Generic.HashSet<TaskItemViewModel>(matching);
 
-        IEnumerable<TaskItemViewModel> ordered = SortColumn.ToUpperInvariant() switch
-        {
-            "NAME" => IsSortDescending
-                ? filtered.OrderByDescending(t => t.Filename, StringComparer.OrdinalIgnoreCase).ThenByDescending(t => t.CreatedAt)
-                : filtered.OrderBy(t => t.Filename, StringComparer.OrdinalIgnoreCase).ThenByDescending(t => t.CreatedAt),
-            "CATEGORY" => IsSortDescending
-                ? filtered.OrderByDescending(t => t.Category, StringComparer.OrdinalIgnoreCase).ThenByDescending(t => t.CreatedAt)
-                : filtered.OrderBy(t => t.Category, StringComparer.OrdinalIgnoreCase).ThenByDescending(t => t.CreatedAt),
-            "SIZE" => IsSortDescending
-                ? filtered.OrderByDescending(t => t.EffectiveSortSize).ThenByDescending(t => t.CreatedAt)
-                : filtered.OrderBy(t => t.EffectiveSortSize).ThenByDescending(t => t.CreatedAt),
-            "STATUS" => IsSortDescending
-                ? filtered.OrderByDescending(t => t.SpeedBps).ThenByDescending(t => t.StatusSortRank).ThenByDescending(t => t.CreatedAt)
-                : filtered.OrderBy(t => t.SpeedBps).ThenBy(t => t.StatusSortRank).ThenByDescending(t => t.CreatedAt),
-            "PROGRESS" => IsSortDescending
-                ? filtered.OrderByDescending(t => t.Progress).ThenByDescending(t => t.CreatedAt)
-                : filtered.OrderBy(t => t.Progress).ThenByDescending(t => t.CreatedAt),
-            _ => IsSortDescending
-                ? filtered.OrderByDescending(t => t.CreatedAt)
-                : filtered.OrderBy(t => t.CreatedAt),
-        };
+            for (int i = FilteredTasks.Count - 1; i >= 0; i--)
+            {
+                if (!targetSet.Contains(FilteredTasks[i]))
+                {
+                    FilteredTasks.RemoveAt(i);
+                }
+            }
 
-        var matching = ordered.ToList();
+            for (int targetIndex = 0; targetIndex < matching.Count; targetIndex++)
+            {
+                var desired = matching[targetIndex];
+                if (targetIndex < FilteredTasks.Count && ReferenceEquals(FilteredTasks[targetIndex], desired))
+                {
+                    continue;
+                }
 
-        if (FilteredTasks.Count == matching.Count && FilteredTasks.SequenceEqual(matching))
-        {
+                int currentIndex = FilteredTasks.IndexOf(desired);
+                if (currentIndex >= 0)
+                {
+                    FilteredTasks.Move(currentIndex, targetIndex);
+                }
+                else
+                {
+                    FilteredTasks.Insert(targetIndex, desired);
+                }
+            }
+
+            if (prevSelected is not null && targetSet.Contains(prevSelected) && SelectedTask != prevSelected)
+            {
+                SelectedTask = prevSelected;
+            }
             HasNoTasks = FilteredTasks.Count == 0;
-            return;
         }
-
-        var prevSelected = SelectedTask;
-        var targetSet = new System.Collections.Generic.HashSet<TaskItemViewModel>(matching);
-
-        for (int i = FilteredTasks.Count - 1; i >= 0; i--)
+        finally
         {
-            if (!targetSet.Contains(FilteredTasks[i]))
-            {
-                FilteredTasks.RemoveAt(i);
-            }
+            Volatile.Write(ref _taskCountSnapshot, Tasks.Count);
+            Volatile.Write(ref _filteredCountSnapshot, FilteredTasks.Count);
+            AppLogger.ClearUiBreadcrumb("ApplyFilters");
         }
-
-        for (int targetIndex = 0; targetIndex < matching.Count; targetIndex++)
-        {
-            var desired = matching[targetIndex];
-            if (targetIndex < FilteredTasks.Count && ReferenceEquals(FilteredTasks[targetIndex], desired))
-            {
-                continue;
-            }
-
-            int currentIndex = FilteredTasks.IndexOf(desired);
-            if (currentIndex >= 0)
-            {
-                FilteredTasks.Move(currentIndex, targetIndex);
-            }
-            else
-            {
-                FilteredTasks.Insert(targetIndex, desired);
-            }
-        }
-
-        if (prevSelected is not null && targetSet.Contains(prevSelected) && SelectedTask != prevSelected)
-        {
-            SelectedTask = prevSelected;
-        }
-        HasNoTasks = FilteredTasks.Count == 0;
     }
 
     public void SelectAllTasks(bool isSelected)
@@ -452,96 +483,192 @@ public partial class MainViewModel : ObservableObject
 
     private void HandleTelemetryTick(TelemetryTickDto tick)
     {
-        RunOnUI(() =>
+        bool shouldEnqueue = false;
+        lock (_telemetryLock)
         {
-            AggregateDownloadSpeed = TaskItemViewModel.FormatBytes((long)tick.Stats.DownloadSpeedBps) + "/s";
-            AggregateUploadSpeed = TaskItemViewModel.FormatBytes((long)tick.Stats.UploadSpeedBps) + "/s";
-            TotalDownloaded = TaskItemViewModel.FormatBytes(tick.Stats.TotalDownloadedBytes);
-
-            // Delta update: update only tasks included in this tick frame
-            bool listStructureChanged = false;
-            TaskItemViewModel? firstNotifiable = null;
+            _pendingStats = tick.Stats;
             foreach (var taskDto in tick.Tasks)
             {
-                if (_taskIndex.TryGetValue(taskDto.TaskId, out var existing))
+                if (!string.IsNullOrEmpty(taskDto.TaskId))
                 {
-                    double prevCreatedAt = existing.CreatedAt;
-                    string prevStatus = existing.Status;
-                    string prevCategory = existing.Category;
-                    string prevFilename = existing.Filename;
-                    long prevSize = existing.EffectiveSortSize;
-                    double prevProgress = existing.Progress;
-                    existing.UpdateFrom(taskDto);
-                    if (Math.Abs(existing.CreatedAt - prevCreatedAt) > 0.001
-                        || !string.Equals(existing.Status, prevStatus, StringComparison.OrdinalIgnoreCase)
-                        || !string.Equals(existing.Category, prevCategory, StringComparison.OrdinalIgnoreCase)
-                        || (IsSortedByName && !string.Equals(existing.Filename, prevFilename, StringComparison.OrdinalIgnoreCase))
-                        || (IsSortedBySize && existing.EffectiveSortSize != prevSize)
-                        || (IsSortedByProgress && Math.Abs(existing.Progress - prevProgress) >= 1.0))
-                    {
-                        listStructureChanged = true;
-                    }
+                    _pendingTaskDeltas[taskDto.TaskId] = taskDto;
+                }
+            }
+
+            _telemetryTicksReceived++;
+            if (!_telemetryDrainScheduled)
+            {
+                _telemetryDrainScheduled = true;
+                shouldEnqueue = true;
+            }
+            else
+            {
+                _telemetryTicksCoalesced++;
+            }
+        }
+
+        if (!shouldEnqueue)
+        {
+            return;
+        }
+
+        if (_dispatcherQueue is not null && !_dispatcherQueue.HasThreadAccess)
+        {
+            bool enqueued = false;
+            try
+            {
+                enqueued = _dispatcherQueue.TryEnqueue(DispatcherQueuePriority.Normal, DrainPendingTelemetryOnUI);
+            }
+            catch
+            {
+                enqueued = false;
+            }
+
+            if (!enqueued)
+            {
+                lock (_telemetryLock)
+                {
+                    _telemetryDrainScheduled = false;
+                }
+            }
+        }
+        else
+        {
+            DrainPendingTelemetryOnUI();
+        }
+    }
+
+    private void DrainPendingTelemetryOnUI()
+    {
+        TelemetryStatsDto? stats;
+        List<TaskItemDto> tasks;
+
+        lock (_telemetryLock)
+        {
+            stats = _pendingStats;
+            _pendingStats = null;
+            tasks = _pendingTaskDeltas.Count > 0
+                ? new List<TaskItemDto>(_pendingTaskDeltas.Values)
+                : [];
+            _pendingTaskDeltas.Clear();
+            _telemetryDrainScheduled = false;
+        }
+
+        if (stats is null && tasks.Count == 0)
+        {
+            return;
+        }
+
+        AppLogger.SetUiBreadcrumb("TelemetryTick");
+        try
+        {
+            ApplyTelemetrySnapshotOnUI(stats, tasks);
+        }
+        finally
+        {
+            AppLogger.ClearUiBreadcrumb("TelemetryTick");
+        }
+    }
+
+    private void ApplyTelemetrySnapshotOnUI(TelemetryStatsDto? stats, List<TaskItemDto> tasks)
+    {
+        if (stats is not null)
+        {
+            AggregateDownloadSpeed = TaskItemViewModel.FormatBytes((long)stats.DownloadSpeedBps) + "/s";
+            AggregateUploadSpeed = TaskItemViewModel.FormatBytes((long)stats.UploadSpeedBps) + "/s";
+            TotalDownloaded = TaskItemViewModel.FormatBytes(stats.TotalDownloadedBytes);
+        }
+
+        // Delta update: apply merged task deltas accumulated since the last UI drain
+        bool listStructureChanged = false;
+        TaskItemViewModel? firstNotifiable = null;
+        foreach (var taskDto in tasks)
+        {
+            if (_taskIndex.TryGetValue(taskDto.TaskId, out var existing))
+            {
+                double prevCreatedAt = existing.CreatedAt;
+                string prevStatus = existing.Status;
+                string prevCategory = existing.Category;
+                string prevFilename = existing.Filename;
+                long prevSize = existing.EffectiveSortSize;
+                double prevProgress = existing.Progress;
+                existing.UpdateFrom(taskDto);
+                if (Math.Abs(existing.CreatedAt - prevCreatedAt) > 0.001
+                    || !string.Equals(existing.Status, prevStatus, StringComparison.OrdinalIgnoreCase)
+                    || !string.Equals(existing.Category, prevCategory, StringComparison.OrdinalIgnoreCase)
+                    || (IsSortedByName && !string.Equals(existing.Filename, prevFilename, StringComparison.OrdinalIgnoreCase))
+                    || (IsSortedBySize && existing.EffectiveSortSize != prevSize)
+                    || (IsSortedByProgress && Math.Abs(existing.Progress - prevProgress) >= 1.0))
+                {
+                    listStructureChanged = true;
+                }
+            }
+            else
+            {
+                var newVm = new TaskItemViewModel(taskDto);
+                _taskIndex[newVm.TaskId] = newVm;
+                Tasks.Insert(0, newVm);
+                listStructureChanged = true;
+                if (firstNotifiable is null && (newVm.IsActive || newVm.IsPendingConfirmation))
+                {
+                    firstNotifiable = newVm;
+                }
+            }
+        }
+
+        Volatile.Write(ref _taskCountSnapshot, Tasks.Count);
+
+        if (listStructureChanged)
+        {
+            ApplyFilters();
+        }
+
+        if (firstNotifiable is not null)
+        {
+            TaskNotificationTriggered?.Invoke(firstNotifiable);
+        }
+
+        // Update network adapters summary and collection - strictly active internet/VPN adapters only
+        if (stats is not null && stats.Interfaces.Count > 0)
+        {
+            var activeList = stats.Interfaces
+                .Where(i => !IsExcludedVirtualInterface(i))
+                .ToList();
+
+            var enabledActive = activeList.Where(i => i.IsEnabled).Select(i => i.FriendlyName ?? i.Name).ToList();
+            ActiveAdaptersSummary = enabledActive.Count > 0 ? string.Join(" + ", enabledActive) : "Nessuna interfaccia attiva";
+
+            var incomingNames = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var ifDto in activeList)
+            {
+                incomingNames.Add(ifDto.Name);
+                if (_adapterIndex.TryGetValue(ifDto.Name, out var existingAdapter))
+                {
+                    existingAdapter.UpdateFrom(ifDto);
                 }
                 else
                 {
-                    var newVm = new TaskItemViewModel(taskDto);
-                    _taskIndex[newVm.TaskId] = newVm;
-                    Tasks.Insert(0, newVm);
-                    listStructureChanged = true;
-                    if (firstNotifiable is null && (newVm.IsActive || newVm.IsPendingConfirmation))
-                    {
-                        firstNotifiable = newVm;
-                    }
+                    var newAdapter = new NetworkAdapterItemViewModel(ifDto);
+                    _adapterIndex[newAdapter.Name] = newAdapter;
+                    NetworkAdapters.Add(newAdapter);
                 }
             }
 
-            if (listStructureChanged)
+            for (int i = NetworkAdapters.Count - 1; i >= 0; i--)
             {
-                ApplyFilters();
-            }
-
-            if (firstNotifiable is not null)
-            {
-                TaskNotificationTriggered?.Invoke(firstNotifiable);
-            }
-
-            // Update network adapters summary and collection - strictly active internet/VPN adapters only
-            if (tick.Stats.Interfaces.Count > 0)
-            {
-                var activeList = tick.Stats.Interfaces
-                    .Where(i => !IsExcludedVirtualInterface(i))
-                    .ToList();
-
-                var enabledActive = activeList.Where(i => i.IsEnabled).Select(i => i.FriendlyName ?? i.Name).ToList();
-                ActiveAdaptersSummary = enabledActive.Count > 0 ? string.Join(" + ", enabledActive) : "Nessuna interfaccia attiva";
-
-                var incomingNames = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var ifDto in activeList)
+                var existing = NetworkAdapters[i];
+                if (!incomingNames.Contains(existing.Name))
                 {
-                    incomingNames.Add(ifDto.Name);
-                    if (_adapterIndex.TryGetValue(ifDto.Name, out var existingAdapter))
-                    {
-                        existingAdapter.UpdateFrom(ifDto);
-                    }
-                    else
-                    {
-                        var newAdapter = new NetworkAdapterItemViewModel(ifDto);
-                        _adapterIndex[newAdapter.Name] = newAdapter;
-                        NetworkAdapters.Add(newAdapter);
-                    }
-                }
-
-                for (int i = NetworkAdapters.Count - 1; i >= 0; i--)
-                {
-                    var existing = NetworkAdapters[i];
-                    if (!incomingNames.Contains(existing.Name))
-                    {
-                        NetworkAdapters.RemoveAt(i);
-                        _adapterIndex.Remove(existing.Name);
-                    }
+                    NetworkAdapters.RemoveAt(i);
+                    _adapterIndex.Remove(existing.Name);
                 }
             }
-        });
+        }
+    }
+
+    public string GetDiagnosticsSummary()
+    {
+        return $"ipcConnected={Volatile.Read(ref _isBackendConnectedSnapshot) != 0}, tasks={Volatile.Read(ref _taskCountSnapshot)}, filtered={Volatile.Read(ref _filteredCountSnapshot)}, ticks={Volatile.Read(ref _telemetryTicksReceived)}, coalesced={Volatile.Read(ref _telemetryTicksCoalesced)}";
     }
 
     public static bool IsExcludedVirtualInterface(NetworkInterfaceDto ifDto)
