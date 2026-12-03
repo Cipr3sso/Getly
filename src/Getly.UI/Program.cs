@@ -6,6 +6,8 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.Tasks;
+using Getly.UI.Services;
 using Microsoft.Win32;
 
 namespace Getly.UI;
@@ -102,6 +104,15 @@ public static class Program
             _shutdownEvent = new ManualResetEvent(false);
         }
 
+        AppLogger.Initialize("startup");
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            AppLogger.Error("AppDomainUnhandled", $"IsTerminating={e.IsTerminating}", e.ExceptionObject as Exception);
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            AppLogger.Error("UnobservedTask", "Unobserved task exception", e.Exception);
+            e.SetObserved();
+        };
+
         try
         {
             XamlCheckProcessRequirements();
@@ -115,8 +126,14 @@ public static class Program
                 new App();
             });
         }
+        catch (Exception ex)
+        {
+            AppLogger.Error("Fatal", "Unhandled exception in Main", ex);
+            throw;
+        }
         finally
         {
+            AppLogger.Info("Lifecycle", "Getly UI exiting cleanly.");
             try { _shutdownEvent?.Set(); } catch { }
             _activateEvent?.Dispose();
             _activateEvent = null;

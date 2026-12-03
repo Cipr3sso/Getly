@@ -28,6 +28,7 @@ public sealed partial class MainWindow : Window
     private bool _isDialogOpen;
     private FloatingDownloadWindow? _floatingWindow;
     private readonly SystemTrayManager _trayManager = new();
+    private UiHangWatchdog? _hangWatchdog;
 
     #region Win32 WndProc & Minimum Window Size (WM_GETMINMAXINFO)
 
@@ -158,9 +159,13 @@ public sealed partial class MainWindow : Window
 
         // System Tray Integration & Window Icon
         _trayManager.Initialize(this, AppWindow, ViewModel);
+        _hangWatchdog = new UiHangWatchdog(DispatcherQueue, () => ViewModel.GetDiagnosticsSummary());
         AppWindow.Closing += AppWindow_Closing;
         Closed += (s, e) =>
         {
+            AppLogger.Info("Lifecycle", "MainWindow Closed.");
+            _hangWatchdog?.Dispose();
+            _hangWatchdog = null;
             _trayManager.Dispose();
             ViewModel.Dispose();
         };
@@ -961,19 +966,27 @@ public sealed partial class MainWindow : Window
     {
         if (!ViewModel.EnableFloatingWindow) return;
 
-        if (_floatingWindow is null)
+        AppLogger.SetUiBreadcrumb("ShowFloatingWindow");
+        try
         {
-            _floatingWindow = new FloatingDownloadWindow(ViewModel);
-            if (this.Content is FrameworkElement root)
+            if (_floatingWindow is null)
             {
-                _floatingWindow.SetTheme(root.ActualTheme);
+                _floatingWindow = new FloatingDownloadWindow(ViewModel);
+                if (this.Content is FrameworkElement root)
+                {
+                    _floatingWindow.SetTheme(root.ActualTheme);
+                }
+                _floatingWindow.Closed += (s, e) => _floatingWindow = null;
             }
-            _floatingWindow.Closed += (s, e) => _floatingWindow = null;
-        }
 
-        _floatingWindow.AddOrUpdateTask(task);
-        _floatingWindow.AppWindow.IsShownInSwitchers = false;
-        _floatingWindow.Activate();
+            _floatingWindow.AddOrUpdateTask(task);
+            _floatingWindow.AppWindow.IsShownInSwitchers = false;
+            _floatingWindow.Activate();
+        }
+        finally
+        {
+            AppLogger.ClearUiBreadcrumb("ShowFloatingWindow");
+        }
     }
 
     private void OnTaskNotificationTriggered(TaskItemViewModel task)

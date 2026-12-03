@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using WinRT.Interop;
@@ -142,6 +143,7 @@ public sealed partial class SystemTrayManager : IDisposable
     private bool _ownIcon;
     private bool _trayIconAdded;
     private uint _wmTaskbarCreated;
+    private int _contextMenuOpen;
 
     public bool IsExplicitExit { get; set; }
 
@@ -224,7 +226,33 @@ public sealed partial class SystemTrayManager : IDisposable
             }
             else if (mouseMsg == WM_RBUTTONUP || mouseMsg == WM_CONTEXTMENU)
             {
-                ShowContextMenu();
+                if (Interlocked.CompareExchange(ref _contextMenuOpen, 1, 0) == 0)
+                {
+                    bool enqueued = false;
+                    try
+                    {
+                        enqueued = _window?.DispatcherQueue.TryEnqueue(() =>
+                        {
+                            AppLogger.SetUiBreadcrumb("TrayContextMenu");
+                            try
+                            {
+                                ShowContextMenu();
+                            }
+                            finally
+                            {
+                                AppLogger.ClearUiBreadcrumb("TrayContextMenu");
+                                Interlocked.Exchange(ref _contextMenuOpen, 0);
+                            }
+                        }) ?? false;
+                    }
+                    finally
+                    {
+                        if (!enqueued)
+                        {
+                            Interlocked.Exchange(ref _contextMenuOpen, 0);
+                        }
+                    }
+                }
                 handled = true;
                 return IntPtr.Zero;
             }

@@ -4,8 +4,10 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using Getly.UI.ViewModels;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -21,6 +23,8 @@ public sealed partial class FloatingDownloadWindow : Window
     private TaskItemViewModel? _currentTask;
     private DispatcherTimer? _autoCloseTimer;
     private bool _isExpanded;
+    private int _uiUpdateScheduled;
+    private bool _isClosed;
 
     private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     private const int DWMWCP_ROUND = 2;
@@ -178,9 +182,36 @@ public sealed partial class FloatingDownloadWindow : Window
         UpdateUI();
     }
 
+    private void ScheduleUpdateUI()
+    {
+        if (_isClosed) return;
+        if (Interlocked.Exchange(ref _uiUpdateScheduled, 1) != 0)
+        {
+            return;
+        }
+
+        bool enqueued = false;
+        try
+        {
+            enqueued = DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+            {
+                Interlocked.Exchange(ref _uiUpdateScheduled, 0);
+                if (_isClosed) return;
+                UpdateUI();
+            });
+        }
+        finally
+        {
+            if (!enqueued)
+            {
+                Interlocked.Exchange(ref _uiUpdateScheduled, 0);
+            }
+        }
+    }
+
     private void OnTaskPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        DispatcherQueue.TryEnqueue(UpdateUI);
+        ScheduleUpdateUI();
     }
 
     private void UpdateUI()
@@ -558,6 +589,7 @@ public sealed partial class FloatingDownloadWindow : Window
 
     private void OnWindowClosed(object sender, WindowEventArgs args)
     {
+        _isClosed = true;
         StopAutoCloseTimer();
         if (_currentTask != null)
         {
