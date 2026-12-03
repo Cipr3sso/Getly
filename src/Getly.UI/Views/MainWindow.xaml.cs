@@ -1099,6 +1099,55 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private async void OnToolbarResumeClick(object sender, RoutedEventArgs e)
+    {
+        var targets = ViewModel.FilteredTasks
+            .Where(t => t.IsSelected && !t.IsDeleted && !t.IsCompleted)
+            .ToList();
+
+        if (targets.Count == 0 && ViewModel.SelectedTask is { IsDeleted: false, IsCompleted: false } selectedSingle)
+        {
+            targets.Add(selectedSingle);
+        }
+
+        if (targets.Count == 0 && (ViewModel.SelectedNavCategory == "DOWNLOADING" || ViewModel.SelectedNavCategory == "ALL"))
+        {
+            targets = ViewModel.FilteredTasks
+                .Where(t => !t.IsDeleted && !t.IsCompleted &&
+                    (t.IsPaused || t.IsError || t.IsPendingConfirmation || t.IsActive ||
+                     string.Equals(t.Status, "PENDING", StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+        }
+
+        if (targets.Count == 0)
+        {
+            ViewModel.StatusMessage = "Seleziona uno o più download da riprendere.";
+            return;
+        }
+
+        await ViewModel.ResumeTasksAsync(targets);
+    }
+
+    private async void OnToolbarPauseClick(object sender, RoutedEventArgs e)
+    {
+        var targets = ViewModel.FilteredTasks
+            .Where(t => t.IsSelected && !t.IsDeleted && !t.IsCompleted)
+            .ToList();
+
+        if (targets.Count == 0 && ViewModel.SelectedTask is { IsDeleted: false, IsCompleted: false } selectedSingle)
+        {
+            targets.Add(selectedSingle);
+        }
+
+        if (targets.Count == 0)
+        {
+            ViewModel.StatusMessage = "Seleziona uno o più download da mettere in pausa.";
+            return;
+        }
+
+        await ViewModel.PauseTasksAsync(targets);
+    }
+
     private async void OnDeleteButtonClick(object sender, RoutedEventArgs e)
     {
         var selectedTasks = ViewModel.Tasks.Where(t => t.IsSelected).ToList();

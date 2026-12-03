@@ -12,6 +12,7 @@ from core.network.interface_detector import InterfaceDetector
 from core.cnl.models import CNLDecryptedPackage
 from core.engine.downloader import DownloadEngine
 from core.engine.media_extractor import is_media_stream_url, MediaExtractor
+from core.engine.probe import is_dynamic_hoster_url, is_ephemeral_cdn_url
 from core.engine.stream_downloader import StreamDownloadEngine
 from .task import DownloadTask, DownloadStatus
 from .state_store import StateStore
@@ -48,6 +49,7 @@ class QueueManager:
         self._task_queue: asyncio.Queue[DownloadTask] = asyncio.Queue()
         self._tasks: Dict[str, DownloadTask] = {}
         self._active_engines: Dict[str, DownloadEngine] = {}
+        self._enqueued_ids: set[str] = set()
         self._semaphore = asyncio.Semaphore(max_active_tasks)
         self._manager_task: Optional[asyncio.Task] = None
         self._network_watchdog_task: Optional[asyncio.Task] = None
@@ -87,13 +89,30 @@ class QueueManager:
         # Startup health check & file reconciliation
         await self.run_startup_health_check()
 
-        # Re-enqueue pending or interrupted downloading tasks
-        pending = self.state_store.get_pending_tasks()
-        logger.info("Loaded %d pending tasks from database", len(pending))
-        for task in pending:
-            if task.status not in (DownloadStatus.PAUSED, DownloadStatus.DELETED, DownloadStatus.CANCELLED):
-                task.status = DownloadStatus.PENDING
-                await self._task_queue.put(task)
+        # Re-enqueue pending or crash-interrupted downloading tasks using the exact instances in self._tasks
+        resumable = sorted(
+            (
+                t
+                for t in self._tasks.values()
+                if t.status in (DownloadStatus.PENDING, DownloadStatus.DOWNLOADING)
+            ),
+            key=lambda t: (getattr(t, "priority", 4), t.created_at),
+        )
+        logger.info("Loaded %d pending/interrupted tasks from database", len(resumable))
+        for task in resumable:
+            task.status = DownloadStatus.PENDING
+            task.speed_bps = 0.0
+            task.upload_speed_bps = 0.0
+            task.error_message = None
+            self.state_store.update_task_status(task.task_id, DownloadStatus.PENDING, error=None)
+            await self._enqueue_task(task)
+
+    async def _enqueue_task(self, task: DownloadTask) -> None:
+        """Queues a task object once if not already waiting inside _task_queue."""
+        if task.task_id in self._enqueued_ids:
+            return
+        self._enqueued_ids.add(task.task_id)
+        await self._task_queue.put(task)
 
     def get_all_tasks(self) -> List[DownloadTask]:
         """Returns all tracked download tasks (active, paused, completed, failed)."""
@@ -509,7 +528,7 @@ class QueueManager:
                     self._tasks[existing.task_id] = existing
 
                     if existing.status == DownloadStatus.PENDING:
-                        await self._task_queue.put(existing)
+                        await self._enqueue_task(existing)
 
                     if self.on_task_added:
                         try:
@@ -542,7 +561,7 @@ class QueueManager:
         self._tasks[task.task_id] = task
 
         if initial_status == DownloadStatus.PENDING:
-            await self._task_queue.put(task)
+            await self._enqueue_task(task)
             logger.info("Queued task %s [%s] for URL: %s in category %s (dest: %s)", task.task_id, resolved_task_type, url, task_category, dest)
         elif initial_status == DownloadStatus.WAITING:
             logger.info("Added task %s [%s] in WAITING (pending confirmation) state for URL: %s in category %s (dest: %s)", task.task_id, resolved_task_type, url, task_category, dest)
@@ -695,7 +714,7 @@ class QueueManager:
         if batch_tasks:
             await asyncio.to_thread(self.state_store.save_tasks_batch, batch_tasks)
             for t in pending_to_queue:
-                await self._task_queue.put(t)
+                await self._enqueue_task(t)
             if self.on_task_added:
                 for t in batch_tasks:
                     try:
@@ -753,15 +772,26 @@ class QueueManager:
         return True
 
     async def resume_task(self, task_id: str) -> bool:
-        """Resumes a paused or failed task."""
+        """Resumes a paused, failed, or crash-interrupted task (cancelling any wedged engine first)."""
         task = self.get_task(task_id)
         if not task:
             return False
 
+        self._tasks[task_id] = task
+
+        active_engine = self._active_engines.pop(task_id, None)
+        if active_engine:
+            try:
+                await active_engine.cancel()
+            except Exception as exc:
+                logger.debug("Error cancelling wedged engine on resume for %s: %s", task_id, exc)
+
         task.status = DownloadStatus.PENDING
+        task.speed_bps = 0.0
+        task.upload_speed_bps = 0.0
         task.error_message = None
-        self.state_store.update_task_status(task_id, DownloadStatus.PENDING)
-        await self._task_queue.put(task)
+        self.state_store.update_task_status(task_id, DownloadStatus.PENDING, error=None)
+        await self._enqueue_task(task)
         logger.info("Resumed task %s and re-queued", task_id)
         return True
 
@@ -872,7 +902,7 @@ class QueueManager:
         if restart:
             task.status = DownloadStatus.PENDING
             self.state_store.save_task(task)
-            await self._task_queue.put(task)
+            await self._enqueue_task(task)
             logger.info("Updated URL for task %s and re-queued: %s", task_id, clean_url)
         else:
             task.status = DownloadStatus.PAUSED
@@ -946,6 +976,8 @@ class QueueManager:
             except asyncio.CancelledError:
                 break
 
+            self._enqueued_ids.discard(task.task_id)
+
             # If task was paused or cancelled while waiting in the queue, skip it
             if task.status in (DownloadStatus.PAUSED, DownloadStatus.CANCELLED):
                 self._task_queue.task_done()
@@ -957,6 +989,7 @@ class QueueManager:
         async with self._semaphore:
             # If user paused or cancelled just before acquiring semaphore, abort
             if task.status in (DownloadStatus.PAUSED, DownloadStatus.CANCELLED):
+                self._enqueued_ids.discard(task.task_id)
                 self._task_queue.task_done()
                 return
 
@@ -1019,7 +1052,12 @@ class QueueManager:
                             changed = True
 
                     resolved_url = getattr(info, "url", None)
-                    if resolved_url and resolved_url != task.url:
+                    if (
+                        resolved_url
+                        and resolved_url != task.url
+                        and not is_dynamic_hoster_url(task.url)
+                        and not is_ephemeral_cdn_url(resolved_url)
+                    ):
                         task.url = resolved_url
                         changed = True
 

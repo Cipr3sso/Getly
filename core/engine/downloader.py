@@ -13,6 +13,8 @@ from .probe import (
     DEFAULT_HTTP_HEADERS,
     get_browser_headers,
     sanitize_headers_for_impersonation,
+    is_dynamic_hoster_url,
+    is_ephemeral_cdn_url,
 )
 from .storage import StorageEngine
 from .chunk_planner import ChunkPlanner, Chunk
@@ -174,10 +176,16 @@ class DownloadEngine:
                     if self.custom_filename and self.info.filename == "downloaded_file":
                         self.info.filename = self.custom_filename
                 if self.info and self.info.url and self.info.url != self.url:
-                    logger.info("Resource redirected: %s -> %s", self.url, self.info.url)
+                    original_url = self.url
+                    logger.info("Resource redirected: %s -> %s", original_url, self.info.url)
                     self.url = self.info.url
                     self.host = HostCoordinator.extract_host(self.url)
-                    if self.task_id and self.state_store:
+                    if (
+                        self.task_id
+                        and self.state_store
+                        and not is_dynamic_hoster_url(original_url)
+                        and not is_ephemeral_cdn_url(self.url)
+                    ):
                         try:
                             self.state_store.update_task_url(self.task_id, self.url)
                         except Exception as exc:
@@ -560,5 +568,8 @@ class DownloadEngine:
             w.stop()
         for t in self._worker_tasks:
             t.cancel()
-        if self.storage:
-            await self.storage.close()
+        if self.storage and self.storage.is_open:
+            try:
+                await self.storage.close()
+            except Exception as exc:
+                logger.debug("Error closing storage on cancel: %s", exc)

@@ -59,6 +59,7 @@ class StorageEngine:
         self._win32_handle = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._worker_task: Optional[asyncio.Task] = None
+        self._close_lock: Optional[asyncio.Lock] = None
         self._is_open = False
         self._bytes_written = 0
 
@@ -77,6 +78,7 @@ class StorageEngine:
 
         self._loop = asyncio.get_running_loop()
         self._queue = asyncio.Queue(maxsize=self.queue_maxsize)
+        self._close_lock = asyncio.Lock()
 
         # Ensure parent directory exists
         self.filepath.parent.mkdir(parents=True, exist_ok=True)
@@ -197,29 +199,52 @@ class StorageEngine:
         cmd = WriteCommand(offset=offset, data=data, chunk_id=chunk_id)
         await self._queue.put(cmd)
 
+    def _flush_sync(self) -> None:
+        """Threadsafe helper for executor-based flush that ignores already-closed handles."""
+        if self._file and not self._file.closed:
+            try:
+                self._file.flush()
+            except ValueError:
+                pass
+
     async def flush(self) -> None:
         """Waits for all queued write commands to be completed and flushes file buffers."""
+        if not self._is_open:
+            return
         if self._queue:
             await self._queue.join()
-        if self._file and not self._file.closed:
-            await self._loop.run_in_executor(None, self._file.flush)
+        if self._file and not self._file.closed and self._loop:
+            await self._loop.run_in_executor(None, self._flush_sync)
 
     async def close(self) -> None:
         """Flushes pending writes, sends sentinel to consumer, and closes file."""
-        if not self._is_open:
-            return
+        lock = self._close_lock
+        if lock is None:
+            lock = asyncio.Lock()
+            self._close_lock = lock
 
-        if self._queue:
-            await self._queue.put(None)  # Send sentinel
-            if self._worker_task:
-                await self._worker_task
+        async with lock:
+            if not self._is_open:
+                return
 
-        if self._file and not self._file.closed:
-            await self._loop.run_in_executor(None, self._file.flush)
-            self._file.close()
+            self._is_open = False
+            if self._queue:
+                await self._queue.put(None)  # Send sentinel
+                if self._worker_task:
+                    try:
+                        await self._worker_task
+                    except Exception:
+                        pass
 
-        self._is_open = False
-        logger.debug("StorageEngine closed for %s", self.filepath)
+            if self._file and not self._file.closed:
+                if self._loop:
+                    await self._loop.run_in_executor(None, self._flush_sync)
+                try:
+                    self._file.close()
+                except ValueError:
+                    pass
+
+            logger.debug("StorageEngine closed for %s", self.filepath)
 
     async def __aenter__(self) -> "StorageEngine":
         await self.open()

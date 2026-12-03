@@ -196,3 +196,134 @@ async def test_queue_manager_auto_start_false_and_confirmation(tmp_path: Path):
     queued = await qm._task_queue.get()
     assert queued.task_id == task.task_id
 
+
+@pytest.mark.asyncio
+async def test_crash_recovery_requeues_same_instances_and_resume_cancels_wedged_engine(tmp_path: Path):
+    store = StateStore(tmp_path / "crash_recovery.db")
+    interrupted = DownloadTask(
+        url="https://fuckingfast.co/abc123#Game.part01.rar",
+        destination_dir=tmp_path,
+        filename="Game.part01.rar",
+        status=DownloadStatus.DOWNLOADING,
+        downloaded_bytes=1024,
+        total_size=4096,
+    )
+    queued_before_crash = DownloadTask(
+        url="https://fuckingfast.co/def456#Game.part02.rar",
+        destination_dir=tmp_path,
+        filename="Game.part02.rar",
+        status=DownloadStatus.PENDING,
+    )
+    store.save_task(interrupted)
+    store.save_task(queued_before_crash)
+
+    pool = MultiInterfaceSessionPool(adapters=[NetworkAdapter(name="loop", ip="127.0.0.1")])
+    qm = QueueManager(session_pool=pool, state_store=store, default_download_dir=tmp_path)
+    # Pause queue consumer loop so items remain inspectable in _task_queue
+    await qm.session_pool.initialize()
+    qm._is_running = True
+    all_db = store.get_all_tasks()
+    for t in all_db:
+        qm._tasks[t.task_id] = t
+
+    # Reset flag and start() normally (with patched _process_queue to inspect queue contents cleanly)
+    qm._is_running = False
+    qm._tasks.clear()
+
+    from unittest.mock import AsyncMock, patch
+
+    with patch.object(qm, "_process_queue", new=AsyncMock()):
+        await qm.start()
+
+    assert qm._task_queue.qsize() == 2
+    first = await qm._task_queue.get()
+    second = await qm._task_queue.get()
+    qm._enqueued_ids.discard(first.task_id)
+    qm._enqueued_ids.discard(second.task_id)
+
+    # Exact identity match with self._tasks (not detached DB clones)
+    assert first is qm._tasks[first.task_id]
+    assert second is qm._tasks[second.task_id]
+    assert first.status == DownloadStatus.PENDING
+    assert second.status == DownloadStatus.PENDING
+
+    # Now simulate a wedged active engine and call resume_task twice
+    fake_engine = AsyncMock()
+    qm._active_engines[first.task_id] = fake_engine
+    await qm.resume_task(first.task_id)
+    await qm.resume_task(first.task_id)
+
+    fake_engine.cancel.assert_awaited_once()
+    assert first.task_id not in qm._active_engines
+    assert qm._task_queue.qsize() == 1  # No duplicate enqueue
+    await qm.stop()
+    await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_storage_engine_concurrent_flush_and_close_safe(tmp_path: Path):
+    from core.engine.storage import StorageEngine
+
+    target = tmp_path / "concurrent.bin"
+    storage = StorageEngine(filepath=target, total_size=4096, sparse=True)
+    await storage.open()
+    await storage.write(0, b"hello-getly", chunk_id=0)
+    await storage.flush()
+
+    # Concurrent close + flush must never raise ValueError("flush of closed file")
+    await asyncio.gather(storage.flush(), storage.close(), storage.close())
+    assert storage.is_open is False
+
+
+@pytest.mark.asyncio
+async def test_dynamic_hoster_url_preserved_in_state_store_across_redirect(tmp_path: Path):
+    from unittest.mock import AsyncMock, patch
+    from core.engine.downloader import DownloadEngine
+    from core.engine.probe import RemoteResourceInfo, ResourceProbe, is_dynamic_hoster_url, is_ephemeral_cdn_url
+
+    canonical = "https://fuckingfast.co/abc123#Game.part01.rar"
+    ephemeral = "https://dl.fuckingfast.co/dl/token123456"
+
+    assert is_dynamic_hoster_url(canonical) is True
+    assert is_dynamic_hoster_url(ephemeral) is False
+    assert is_ephemeral_cdn_url(ephemeral) is True
+    assert is_ephemeral_cdn_url(canonical) is False
+
+    store = StateStore(tmp_path / "hoster.db")
+    task = DownloadTask(
+        url=canonical,
+        destination_dir=tmp_path,
+        filename="Game.part01.rar",
+    )
+    store.save_task(task)
+
+    pool = MultiInterfaceSessionPool(adapters=[NetworkAdapter(name="loop", ip="127.0.0.1")])
+    await pool.initialize()
+
+    engine = DownloadEngine(
+        url=canonical,
+        destination_dir=tmp_path,
+        session_pool=pool,
+        custom_filename="Game.part01.rar",
+        task_id=task.task_id,
+        state_store=store,
+    )
+
+    fake_info = RemoteResourceInfo(
+        url=ephemeral,
+        total_size=1024,
+        supports_ranges=False,
+        filename="Game.part01.rar",
+    )
+    with patch.object(ResourceProbe, "probe", new=AsyncMock(return_value=fake_info)), \
+         patch.object(engine, "_download_single_stream", new=AsyncMock(return_value=True)):
+        ok = await engine.start()
+
+    assert ok is True
+    assert engine.url == ephemeral
+    persisted = store.get_task(task.task_id)
+    assert persisted is not None
+    assert persisted.url == canonical
+
+    await pool.close()
+
