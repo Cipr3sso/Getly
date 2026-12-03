@@ -1786,6 +1786,47 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private static void ApplyStretchedListViewContainerStyle(ListView listView)
+    {
+        var itemStyle = new Style(typeof(ListViewItem));
+        itemStyle.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch));
+        itemStyle.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(6, 3, 10, 3)));
+        itemStyle.Setters.Add(new Setter(FrameworkElement.MinHeightProperty, 0.0));
+        listView.ItemContainerStyle = itemStyle;
+        ScrollViewer.SetHorizontalScrollBarVisibility(listView, ScrollBarVisibility.Disabled);
+    }
+
+    private (double Width, double Height) ConfigureWideDialog(
+        ContentDialog dialog,
+        FrameworkElement contentRoot,
+        double minWidth = 640,
+        double maxWidth = 880,
+        double minHeight = 560,
+        double maxHeight = 820)
+    {
+        var rootElem = this.Content as FrameworkElement;
+        double hostWidth = rootElem?.ActualWidth > 0 ? rootElem.ActualWidth : 1100;
+        double hostHeight = rootElem?.ActualHeight > 0 ? rootElem.ActualHeight : 760;
+
+        double dialogWidth = Math.Clamp(hostWidth - 80, minWidth, maxWidth);
+        double dialogHeight = Math.Clamp(hostHeight - 64, minHeight, maxHeight);
+
+        dialog.Resources["ContentDialogMaxWidth"] = dialogWidth;
+        dialog.Resources["ContentDialogMaxHeight"] = dialogHeight;
+
+        double contentPadding = 48;
+        if (dialog.Content is ScrollViewer sv)
+        {
+            sv.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+            sv.Padding = new Thickness(0, 0, 8, 0);
+            sv.MaxHeight = Math.Max(320, dialogHeight - 160);
+            contentPadding = 60;
+        }
+
+        contentRoot.Width = Math.Max(460, dialogWidth - contentPadding);
+        return (dialogWidth, dialogHeight);
+    }
+
     private async void OnAddDownloadClick(object sender, RoutedEventArgs e)
     {
         if (_isDialogOpen) return;
@@ -2076,13 +2117,15 @@ public sealed partial class MainWindow : Window
             {
                 ItemsSource = displayedItems,
                 SelectionMode = ListViewSelectionMode.None,
-                Height = 200,
+                Height = 240,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
                 BorderThickness = new Thickness(1),
                 BorderBrush = GetThemeBorderBrush(),
                 CornerRadius = new CornerRadius(6),
                 Padding = new Thickness(4),
                 Visibility = Visibility.Collapsed
             };
+            ApplyStretchedListViewContainerStyle(filesListView);
 
             if (RootGrid.Resources.TryGetValue("TorrentFileSelectionItemTemplate", out var selTplObj) && selTplObj is DataTemplate selDt)
             {
@@ -2148,7 +2191,6 @@ public sealed partial class MainWindow : Window
             var contentPanel = new StackPanel
             {
                 Spacing = 10,
-                Width = 480,
                 Children =
                 {
                     headerCard,
@@ -2175,6 +2217,7 @@ public sealed partial class MainWindow : Window
                     Content = contentPanel
                 }
             };
+            ConfigureWideDialog(dialog, contentPanel, minWidth: 620, maxWidth: 840);
             PrepareDialog(dialog);
 
             void UpdateSelectionSummary()
@@ -2404,7 +2447,7 @@ public sealed partial class MainWindow : Window
                 AcceptsReturn = true,
                 TextWrapping = TextWrapping.Wrap,
                 Height = 110,
-                Width = 520
+                HorizontalAlignment = HorizontalAlignment.Stretch
             };
 
             var analyzeButton = new Button
@@ -2436,13 +2479,15 @@ public sealed partial class MainWindow : Window
             {
                 ItemsSource = batchItems,
                 SelectionMode = ListViewSelectionMode.None,
-                Height = 180,
+                Height = 240,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
                 BorderThickness = new Thickness(1),
                 BorderBrush = GetThemeBorderBrush(),
                 CornerRadius = new CornerRadius(6),
                 Padding = new Thickness(4),
                 Visibility = Visibility.Collapsed
             };
+            ApplyStretchedListViewContainerStyle(itemsListView);
 
             if (RootGrid.Resources.TryGetValue("BatchItemTemplate", out var templateObj) && templateObj is DataTemplate dt)
             {
@@ -2513,14 +2558,14 @@ public sealed partial class MainWindow : Window
             var dialogContent = new StackPanel
             {
                 Spacing = 10,
-                Width = 520,
                 Children =
                 {
                     new TextBlock
                     {
                         Text = "Incolla un testo o un elenco di link per estrarre e accodare i file in blocco:",
                         FontSize = 12,
-                        Foreground = GetThemeSecondaryBrush()
+                        Foreground = GetThemeSecondaryBrush(),
+                        TextWrapping = TextWrapping.Wrap
                     },
                     inputTextBox,
                     analyzeRow,
@@ -2539,6 +2584,7 @@ public sealed partial class MainWindow : Window
                 Content = dialogContent
             };
 
+            ConfigureWideDialog(dialog, dialogContent, minWidth: 620, maxWidth: 840);
             PrepareDialog(dialog);
 
             var result = await dialog.ShowAsync();
@@ -2603,17 +2649,18 @@ public sealed partial class MainWindow : Window
 
         try
         {
-            var grabbedItems = new ObservableCollection<GrabbedResourceItem>();
+            var allGrabbedItems = new List<GrabbedResourceItem>();
+            var displayedItems = new ObservableCollection<GrabbedResourceItem>();
 
             var urlTextBox = new TextBox
             {
                 PlaceholderText = "Incolla l'URL del sito web o forum (es. https://fitgirl-repacks.site/...)",
-                Width = 540
+                HorizontalAlignment = HorizontalAlignment.Stretch
             };
 
             var depthCombo = new ComboBox
             {
-                Width = 320,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
                 SelectedIndex = 0
             };
             depthCombo.Items.Add(new ComboBoxItem { Content = "Livello 1: Solo questa pagina (Veloce)", Tag = 1 });
@@ -2624,14 +2671,14 @@ public sealed partial class MainWindow : Window
             {
                 Content = "Avvia Scansione",
                 Style = Application.Current.Resources["AccentButtonStyle"] as Style,
-                HorizontalAlignment = HorizontalAlignment.Left
+                HorizontalAlignment = HorizontalAlignment.Right
             };
 
             var progressBar = new ProgressBar
             {
                 IsIndeterminate = true,
                 Visibility = Visibility.Collapsed,
-                Width = 540,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
                 Margin = new Thickness(0, 4, 0, 4)
             };
 
@@ -2654,11 +2701,39 @@ public sealed partial class MainWindow : Window
                 Margin = new Thickness(0, 4, 0, 0)
             };
 
+            var searchBox = new TextBox
+            {
+                PlaceholderText = "Filtra per nome file o URL (es. part41, optional, .rar)...",
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Visibility = Visibility.Collapsed
+            };
+
             void UpdateCounts()
             {
-                int selectedCount = grabbedItems.Count(i => i.IsSelected);
-                countTextBlock.Text = $"Trovate {grabbedItems.Count} risorse ({selectedCount} selezionate)";
+                int selectedCount = allGrabbedItems.Count(i => i.IsSelected);
+                string query = searchBox.Text?.Trim() ?? string.Empty;
+                countTextBlock.Text = string.IsNullOrEmpty(query)
+                    ? $"Trovate {allGrabbedItems.Count} risorse ({selectedCount} selezionate)"
+                    : $"Mostrate {displayedItems.Count} di {allGrabbedItems.Count} risorse ({selectedCount} selezionate in totale)";
             }
+
+            void RefreshDisplayedItems()
+            {
+                string query = searchBox.Text?.Trim() ?? string.Empty;
+                displayedItems.Clear();
+                foreach (var item in allGrabbedItems)
+                {
+                    if (string.IsNullOrEmpty(query)
+                        || item.Filename.Contains(query, StringComparison.OrdinalIgnoreCase)
+                        || item.Url.Contains(query, StringComparison.OrdinalIgnoreCase))
+                    {
+                        displayedItems.Add(item);
+                    }
+                }
+                UpdateCounts();
+            }
+
+            searchBox.TextChanged += (s, a) => RefreshDisplayedItems();
 
             // Quick filter buttons
             var btnAll = new Button { Content = "Tutti", FontSize = 11, Padding = new Thickness(8, 2, 8, 2) };
@@ -2671,7 +2746,7 @@ public sealed partial class MainWindow : Window
 
             void ApplyFilter(Func<GrabbedResourceItem, bool> predicate)
             {
-                foreach (var item in grabbedItems)
+                foreach (var item in displayedItems)
                 {
                     item.IsSelected = predicate(item);
                 }
@@ -2708,16 +2783,17 @@ public sealed partial class MainWindow : Window
 
             var itemsListView = new ListView
             {
-                ItemsSource = grabbedItems,
+                ItemsSource = displayedItems,
                 SelectionMode = ListViewSelectionMode.None,
-                Height = 190,
-                Width = 540,
+                Height = 280,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
                 BorderThickness = new Thickness(1),
                 BorderBrush = GetThemeBorderBrush(),
                 CornerRadius = new CornerRadius(6),
                 Padding = new Thickness(4),
                 Visibility = Visibility.Collapsed
             };
+            ApplyStretchedListViewContainerStyle(itemsListView);
 
             if (RootGrid.Resources.TryGetValue("GrabbedResourceItemTemplate", out var templateObj) && templateObj is DataTemplate dt)
             {
@@ -2727,7 +2803,8 @@ public sealed partial class MainWindow : Window
             var destPathTextBox = new TextBox
             {
                 Text = ViewModel.DefaultDownloadDir,
-                Width = 430
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Margin = new Thickness(0, 0, 8, 0)
             };
 
             var browseDestButton = new Button
@@ -2753,12 +2830,18 @@ public sealed partial class MainWindow : Window
                 catch { }
             };
 
-            var destRow = new StackPanel
+            var destRow = new Grid
             {
-                Orientation = Orientation.Horizontal,
-                Spacing = 8,
-                Children = { destPathTextBox, browseDestButton }
+                ColumnDefinitions =
+                {
+                    new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                    new ColumnDefinition { Width = GridLength.Auto }
+                }
             };
+            Grid.SetColumn(destPathTextBox, 0);
+            Grid.SetColumn(browseDestButton, 1);
+            destRow.Children.Add(destPathTextBox);
+            destRow.Children.Add(browseDestButton);
 
             var organizeByCatBox = new CheckBox
             {
@@ -2791,6 +2874,7 @@ public sealed partial class MainWindow : Window
                 scanButton.IsEnabled = false;
                 progressBar.Visibility = Visibility.Visible;
                 statusTextBlock.Text = "Scansione del sito in corso... Seguo i link e catturo le risorse...";
+                searchBox.Text = string.Empty;
 
                 int depth = 1;
                 if (depthCombo.SelectedItem is ComboBoxItem cbi && cbi.Tag is int d)
@@ -2802,35 +2886,47 @@ public sealed partial class MainWindow : Window
                 try
                 {
                     var grabResult = await ViewModel.IpcClient.GrabSiteAsync(rawUrl, depth: depth, maxPages: maxPages, timeoutMs: 90000);
-                    grabbedItems.Clear();
+                    allGrabbedItems.Clear();
+                    displayedItems.Clear();
 
                     foreach (var r in grabResult.Items)
                     {
-                        grabbedItems.Add(new GrabbedResourceItem
+                        var item = new GrabbedResourceItem
                         {
                             Url = r.Url,
                             Filename = r.Filename,
                             Category = r.Category,
                             SourceTag = r.SourceTag,
                             IsSelected = true
-                        });
+                        };
+                        item.PropertyChanged += (_, args) =>
+                        {
+                            if (args.PropertyName == nameof(GrabbedResourceItem.IsSelected))
+                            {
+                                UpdateCounts();
+                            }
+                        };
+                        allGrabbedItems.Add(item);
                     }
 
-                    if (grabbedItems.Count > 0)
+                    if (allGrabbedItems.Count > 0)
                     {
-                        statusTextBlock.Text = $"Scansione completata: trovati {grabbedItems.Count} file scaricabili.";
+                        statusTextBlock.Text = $"Scansione completata: trovati {allGrabbedItems.Count} file scaricabili.";
+                        searchBox.Visibility = Visibility.Visible;
                         itemsListView.Visibility = Visibility.Visible;
                         filterPanel.Visibility = Visibility.Visible;
                         destPanel.Visibility = Visibility.Visible;
                         countTextBlock.Visibility = Visibility.Visible;
-                        UpdateCounts();
+                        RefreshDisplayedItems();
                     }
                     else
                     {
                         statusTextBlock.Text = "Nessun file scaricabile trovato nella pagina o nei link esplorati.";
+                        searchBox.Visibility = Visibility.Collapsed;
                         itemsListView.Visibility = Visibility.Collapsed;
                         filterPanel.Visibility = Visibility.Collapsed;
                         destPanel.Visibility = Visibility.Collapsed;
+                        UpdateCounts();
                     }
                 }
                 catch (Exception ex)
@@ -2844,45 +2940,53 @@ public sealed partial class MainWindow : Window
                 }
             };
 
-            var scanOptionsRow = new StackPanel
+            var depthColumn = new StackPanel
             {
-                Orientation = Orientation.Horizontal,
-                Spacing = 10,
+                Spacing = 4,
+                Margin = new Thickness(0, 0, 10, 0),
                 Children =
                 {
-                    new StackPanel
-                    {
-                        Spacing = 4,
-                        Children =
-                        {
-                            new TextBlock { Text = "Profondità di scansione:", FontSize = 11, Foreground = GetThemeSecondaryBrush() },
-                            depthCombo
-                        }
-                    },
-                    new StackPanel
-                    {
-                        VerticalAlignment = VerticalAlignment.Bottom,
-                        Children = { scanButton }
-                    }
+                    new TextBlock { Text = "Profondità di scansione:", FontSize = 11, Foreground = GetThemeSecondaryBrush() },
+                    depthCombo
                 }
             };
+
+            var scanButtonColumn = new StackPanel
+            {
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Children = { scanButton }
+            };
+
+            var scanOptionsRow = new Grid
+            {
+                ColumnDefinitions =
+                {
+                    new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                    new ColumnDefinition { Width = GridLength.Auto }
+                }
+            };
+            Grid.SetColumn(depthColumn, 0);
+            Grid.SetColumn(scanButtonColumn, 1);
+            scanOptionsRow.Children.Add(depthColumn);
+            scanOptionsRow.Children.Add(scanButtonColumn);
 
             var dialogContent = new StackPanel
             {
                 Spacing = 10,
-                Width = 540,
                 Children =
                 {
                     new TextBlock
                     {
                         Text = "Scansiona un sito web per estrarre tutti i file scaricabili e pacchetti divisi (es. FitGirl, forum, siti paste):",
                         FontSize = 12,
-                        Foreground = GetThemeSecondaryBrush()
+                        Foreground = GetThemeSecondaryBrush(),
+                        TextWrapping = TextWrapping.Wrap
                     },
                     urlTextBox,
                     scanOptionsRow,
                     progressBar,
                     statusTextBlock,
+                    searchBox,
                     filterPanel,
                     countTextBlock,
                     itemsListView,
@@ -2900,10 +3004,11 @@ public sealed partial class MainWindow : Window
                 Content = dialogContent
             };
 
+            ConfigureWideDialog(dialog, dialogContent);
             PrepareDialog(dialog);
 
             var dialogResult = await dialog.ShowAsync();
-            var selectedItems = grabbedItems.Where(i => i.IsSelected).ToList();
+            var selectedItems = allGrabbedItems.Where(i => i.IsSelected).ToList();
 
             if ((dialogResult == ContentDialogResult.Primary || dialogResult == ContentDialogResult.Secondary) && selectedItems.Count > 0)
             {
