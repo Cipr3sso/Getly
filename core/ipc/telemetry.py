@@ -89,14 +89,14 @@ class TelemetryDispatcher:
 
         # Periodic check for files moved or deleted outside Getly and dynamic network adapters (every ~2.5s)
         self._tick_counter = getattr(self, "_tick_counter", 0) + 1
-        if self._tick_counter % 10 == 0:
+        if self._tick_counter % 25 == 0:
             try:
-                self.queue_manager.check_files_status()
+                await asyncio.to_thread(self.queue_manager.check_files_status)
             except Exception as exc:
                 logger.debug("Error checking file status: %s", exc)
             try:
                 if hasattr(self.session_pool, "refresh_adapters"):
-                    self.session_pool.refresh_adapters()
+                    await asyncio.to_thread(self.session_pool.refresh_adapters)
             except Exception as exc:
                 logger.debug("Error refreshing network adapters: %s", exc)
 
@@ -137,7 +137,23 @@ class TelemetryDispatcher:
             current_task_ids.add(task.task_id)
             status_val = task.status.value if hasattr(task.status, "value") else str(task.status)
             speed_val = int(getattr(task, "speed_bps", 0.0))
-            curr_state = (status_val, task.downloaded_bytes, speed_val, task.error_message)
+            files_count = len(getattr(task, "files_status", None) or [])
+            curr_state = (
+                status_val,
+                task.downloaded_bytes,
+                task.total_size,
+                speed_val,
+                task.error_message,
+                files_count,
+                getattr(task, "pieces_completed", 0),
+                getattr(task, "pieces_total", 0),
+                getattr(task, "seeds", 0),
+                getattr(task, "peers", 0),
+                task.filename,
+                task.category,
+                task.destination_dir,
+                getattr(task, "created_at", 0.0),
+            )
             last_state = self._last_task_snapshots.get(task.task_id)
 
             if last_state != curr_state:

@@ -280,3 +280,54 @@ public sealed record SiteGrabResultDto
     public int Total { get; init; }
 }
 
+public sealed record TorrentMetadataFileDto
+{
+    [JsonPropertyName("index")]
+    public int Index { get; init; }
+
+    [JsonPropertyName("path")]
+    public string Path { get; init; } = string.Empty;
+
+    [JsonPropertyName("name")]
+    public string Name { get; init; } = string.Empty;
+
+    [JsonPropertyName("size")]
+    public long Size { get; init; }
+
+    [JsonPropertyName("selected")]
+    public bool Selected { get; init; } = true;
+}
+
+public sealed record TorrentMetadataDto
+{
+    [JsonPropertyName("name")]
+    public string Name { get; init; } = string.Empty;
+
+    [JsonPropertyName("info_hash")]
+    public string InfoHash { get; init; } = string.Empty;
+
+    [JsonPropertyName("total_size")]
+    public long TotalSize { get; init; }
+
+    [JsonPropertyName("has_metadata")]
+    public bool HasMetadata { get; init; }
+
+    [JsonPropertyName("num_files")]
+    public int NumFiles { get; init; }
+
+    [JsonPropertyName("trackers")]
+    public List<string> Trackers { get; init; } = [];
+
+    [JsonPropertyName("files")]
+    public List<TorrentMetadataFileDto> Files { get; init; } = [];
+}
+
+public sealed record BatchTaskRequest(
+    string Url,
+    string? Category = null,
+    string? DestDir = null,
+    string? Filename = null,
+    bool StartPaused = false,
+    int Priority = 4,
+    long TotalSize = 0);
+

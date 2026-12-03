@@ -82,6 +82,7 @@ class NamedPipeServer:
             "tasks.list": self._rpc_tasks_list,
             "task.get": self._rpc_task_get,
             "task.add": self._rpc_task_add,
+            "tasks.add_batch": self._rpc_tasks_add_batch,
             "task.pause": self._rpc_task_pause,
             "task.resume": self._rpc_task_resume,
             "task.download_now": self._rpc_task_download_now,
@@ -91,6 +92,7 @@ class NamedPipeServer:
             "task.update_url": self._rpc_task_update_url,
             "torrent.get_files": self._rpc_torrent_get_files,
             "torrent.set_priority": self._rpc_torrent_set_priority,
+            "torrent.resolve_metadata": self._rpc_torrent_resolve_metadata,
             "system.set_speed_limit": self._rpc_system_set_speed_limit,
             "system.get_stats": self._rpc_system_get_stats,
             "system.toggle_adapter": self._rpc_system_toggle_adapter,
@@ -292,6 +294,10 @@ class NamedPipeServer:
         filename = params.get("filename")
         start_paused = bool(params.get("start_paused", False))
         priority = int(params.get("priority", 4))
+        raw_selected = params.get("selected_files")
+        selected_files = [int(i) for i in raw_selected] if isinstance(raw_selected, list) else None
+        info_hash = params.get("info_hash")
+        total_size = int(params.get("total_size") or 0)
 
         task = await self.queue_manager.add_url(
             url=url,
@@ -300,8 +306,18 @@ class NamedPipeServer:
             category=category,
             start_paused=start_paused,
             priority=priority,
+            selected_files=selected_files,
+            info_hash=info_hash,
+            total_size=total_size,
         )
         return serialize_task(task)
+
+    async def _rpc_tasks_add_batch(self, params: Dict[str, Any]) -> List[Dict[str, Any]]:
+        items = params.get("items")
+        if not isinstance(items, list):
+            raise ValueError("Missing or invalid 'items' list parameter")
+        tasks = await self.queue_manager.add_urls_batch(items)
+        return [serialize_task(t) for t in tasks]
 
     async def _rpc_task_pause(self, params: Dict[str, Any]) -> Dict[str, Any]:
         task_id = params.get("task_id")
@@ -384,6 +400,35 @@ class NamedPipeServer:
             "task_id": task_id,
             "file_index": int(file_index),
             "priority": int(priority),
+        }
+
+    async def _rpc_torrent_resolve_metadata(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        url = params.get("url")
+        if not url or not isinstance(url, str):
+            raise ValueError("Missing 'url' parameter")
+        timeout = float(params.get("timeout", 25.0))
+        from core.engine.torrent_engine import TorrentSessionManager, LIBTORRENT_AVAILABLE
+        if not LIBTORRENT_AVAILABLE:
+            raise RuntimeError("libtorrent is not available")
+        mgr = TorrentSessionManager.get_instance(session_pool=self.session_pool)
+        meta = await mgr.resolve_metadata(url, timeout=timeout)
+        return {
+            "name": meta.name,
+            "info_hash": meta.info_hash,
+            "total_size": meta.total_size,
+            "has_metadata": meta.has_metadata,
+            "num_files": meta.num_files,
+            "trackers": meta.trackers,
+            "files": [
+                {
+                    "index": f.index,
+                    "path": f.path,
+                    "name": os.path.basename(f.path.replace("\\", "/")),
+                    "size": f.size,
+                    "selected": f.selected,
+                }
+                for f in meta.files
+            ],
         }
 
     def _rpc_system_set_speed_limit(self, params: Dict[str, Any]) -> Dict[str, Any]:

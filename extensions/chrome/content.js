@@ -43,7 +43,61 @@
   // Registry of attached media elements to avoid duplicate panels
   // WeakMap<HTMLMediaElement, MediaPanelInstance>
   const activePanels = new WeakMap();
+  const allPanelInstances = new Set();
+  let currentVisiblePanel = null;
   let globalWebAudioPanel = null;
+
+  function isElementActuallyVisible(el) {
+    if (!el || !document.contains(el)) return false;
+    try {
+      const rect = el.getBoundingClientRect();
+      const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+      const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+      if (rect.width < 260 || rect.height < 150) return false;
+      if (rect.bottom <= 0 || rect.top >= vh || rect.right <= 0 || rect.left >= vw) return false;
+      const style = window.getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity || "1") <= 0.1) {
+        return false;
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function isDecorativeAutoplayVideo(media) {
+    if (!media || !(media instanceof HTMLVideoElement)) return false;
+    try {
+      if (media.muted && media.loop && !media.controls) return true;
+      if (media.getAttribute("aria-hidden") === "true" && !media.controls) return true;
+      const style = window.getComputedStyle(media);
+      if (style.pointerEvents === "none" && !media.controls) return true;
+    } catch (_) {}
+    return false;
+  }
+
+  function shouldAutoShowPanel(media, mediaType) {
+    if (mediaType === "audio") return true;
+    if (!media) return false;
+    if (isDecorativeAutoplayVideo(media)) return false;
+
+    const host = window.location.hostname.toLowerCase();
+    const href = window.location.href.toLowerCase();
+    const isDedicatedWatchPage =
+      (host.includes("youtube.com") && (href.includes("/watch") || href.includes("/shorts"))) ||
+      host.includes("vimeo.com") ||
+      host.includes("twitch.tv") ||
+      (host.includes("dailymotion.com") && href.includes("/video"));
+
+    if (isDedicatedWatchPage) return true;
+
+    try {
+      const rect = media.getBoundingClientRect();
+      return !media.paused && !media.muted && rect.width >= 380 && rect.height >= 220;
+    } catch (_) {
+      return false;
+    }
+  }
 
   // =========================================================================
   // 1. Main-World Hook (Catches in-memory `new Audio()` and detached elements)
@@ -304,114 +358,226 @@
       this.isMenuOpen = false;
       this.isMouseOverPanel = false;
       this.isDismissed = false;
-      this.isFixed = false;
+      this.isFixed = true;
+      this.isSending = false;
+      this.hasCustomPosition = false;
+      this.savedPos = null;
       this.container = null;
+      this.anchorEl = null;
+      this._onScrollResize = null;
+      this._onFullscreenChange = null;
+      this._onDocClick = null;
+      this.isDestroyed = false;
 
       this.init();
     }
 
     init() {
-      // Find the best container or player bar
+      allPanelInstances.add(this);
+
+      // Find the best media container to anchor against (without ever parenting inside it)
       this.container = this.options.container || this.findPlayerContainer();
       if (!this.container) this.container = document.body;
 
-      // Audio panels are ALWAYS fixed to document.body so they are never clipped by overflow:hidden
-      const isAudio = this.mediaType === "audio";
-      this.isFixed = isAudio || this.container === document.body || this.container === document.documentElement;
+      this.isFixed = true;
+      this.anchorEl =
+        this.container && this.container !== document.body && this.container !== document.documentElement
+          ? this.container
+          : this.media;
 
-      if (!this.isFixed) {
-        const containerStyle = window.getComputedStyle(this.container);
-        if (containerStyle.position === "static") {
-          this.container.style.position = "relative";
-        }
-      }
-
-      // Create host element with highest isolation
+      // Create host element mounted at document root / fullscreen root with maximum isolation
       this.host = document.createElement("div");
       this.host.className = `getly-media-panel-host getly-panel-${this.mediaType}`;
       this.host.setAttribute("data-getly-panel", "1");
       this.host.setAttribute("data-media-type", this.mediaType);
 
-      // Critical root styles applied directly on the host in page DOM
+      // Critical root styles: pointer-events: none on wrapper so only visible bar/menu capture clicks
       this.host.style.setProperty("all", "initial", "important");
       this.host.style.setProperty("display", "block", "important");
-      this.host.style.setProperty("position", this.isFixed ? "fixed" : "absolute", "important");
+      this.host.style.setProperty("position", "fixed", "important");
       this.host.style.setProperty("z-index", "2147483647", "important");
-      this.host.style.setProperty("pointer-events", "auto", "important");
+      this.host.style.setProperty("pointer-events", "none", "important");
       this.host.style.setProperty("isolation", "isolate", "important");
+      this.host.style.setProperty("width", "max-content", "important");
+      this.host.style.setProperty("height", "auto", "important");
+      this.host.style.setProperty("margin", "0", "important");
+      this.host.style.setProperty("padding", "0", "important");
+      this.host.style.setProperty("overflow", "visible", "important");
 
-      // Set initial position: try to restore user saved position or default
-      this.restorePosition(this.container);
+      this.loadSavedPosition();
 
       // Attach isolated Shadow DOM to guarantee zero CSS conflict
       this.shadow = this.host.attachShadow({ mode: "open" });
       this.render();
       this.bindEvents(this.container);
+      this.mountHost();
+      this.updatePosition();
 
-      // If fixed, ALWAYS append directly to document.body to avoid clipping
-      if (this.isFixed) {
-        document.body.appendChild(this.host);
-      } else {
-        try {
-          this.container.appendChild(this.host);
-        } catch (_) {
-          document.body.appendChild(this.host);
-        }
+      // Only auto-popup for audio players or primary dedicated watch pages;
+      // multi-video catalog cards (e.g. Steam Store) stay cleanly hidden until hover
+      if (this.options.autoShow !== false && shouldAutoShowPanel(this.media, this.mediaType)) {
+        this.showPanel();
+        this.scheduleHide(this.mediaType === "audio" ? 6000 : 3500);
       }
-
-      // Initial transient fade-in preview (6s for audio, 3.5s for video)
-      this.showPanel();
-      this.scheduleHide(this.mediaType === "audio" ? 6000 : 3500);
     }
 
-    restorePosition(container) {
-      let saved = null;
+    mountHost() {
+      if (!this.host) return;
+      const fsElem = document.fullscreenElement || document.webkitFullscreenElement;
+      const targetRoot = fsElem || document.documentElement || document.body;
+      if (targetRoot && this.host.parentNode !== targetRoot) {
+        try {
+          targetRoot.appendChild(this.host);
+        } catch (_) {
+          if (document.body && this.host.parentNode !== document.body) {
+            document.body.appendChild(this.host);
+          }
+        }
+      }
+    }
+
+    loadSavedPosition() {
       try {
         const raw = localStorage.getItem(`getly_floating_panel_pos_${this.mediaType}`);
-        if (raw) saved = JSON.parse(raw);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed.xRatio === "number" && typeof parsed.yRatio === "number") {
+            this.savedPos = parsed;
+            this.hasCustomPosition = true;
+          }
+        }
       } catch (_) {}
+    }
 
-      const containerRect = container ? container.getBoundingClientRect() : { width: 0, height: 0, top: 0, bottom: 0 };
-      const isHorizontalBottomBar =
-        this.mediaType === "audio" &&
-        containerRect.height > 0 &&
-        containerRect.bottom >= window.innerHeight - 80;
+    updatePosition() {
+      if (this.isDestroyed || !this.host || this.isDismissed) return;
+      if (this.media && !document.contains(this.media)) {
+        this.destroy();
+        return;
+      }
 
-      if (
-        saved &&
-        typeof saved.xRatio === "number" &&
-        typeof saved.yRatio === "number" &&
-        window.innerWidth > 200
-      ) {
-        const baseWidth = this.isFixed ? window.innerWidth : Math.max(containerRect.width, 200);
-        const baseHeight = this.isFixed ? window.innerHeight : Math.max(containerRect.height, 100);
-        const left = Math.max(8, Math.min(baseWidth - 160, saved.xRatio * baseWidth));
-        const top = Math.max(8, Math.min(baseHeight - 40, saved.yRatio * baseHeight));
+      const pillBar = this.shadow?.getElementById("pillBar");
+      const pillW = (pillBar && pillBar.offsetWidth) || 185;
+      const pillH = (pillBar && pillBar.offsetHeight) || 34;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+
+      if (this.hasCustomPosition && this.savedPos && vw > 200) {
+        const left = Math.max(8, Math.min(vw - pillW - 8, this.savedPos.xRatio * vw));
+        const top = Math.max(8, Math.min(vh - pillH - 8, this.savedPos.yRatio * vh));
+        this.host.style.setProperty("visibility", "visible", "important");
         this.host.style.setProperty("right", "auto", "important");
         this.host.style.setProperty("bottom", "auto", "important");
-        this.host.style.setProperty("left", `${left}px`, "important");
-        this.host.style.setProperty("top", `${top}px`, "important");
-      } else if (isHorizontalBottomBar && this.isFixed) {
-        // Floating fixed right above the bottom player bar (e.g. SoundCloud, YouTube Music, Spotify)
-        const barHeight = Math.max(containerRect.height, 48);
-        const bottomOffset = Math.round(barHeight + 12);
-        this.host.style.setProperty("bottom", `${bottomOffset}px`, "important");
-        this.host.style.setProperty("right", "24px", "important");
-        this.host.style.setProperty("top", "auto", "important");
-        this.host.style.setProperty("left", "auto", "important");
-      } else if (this.isFixed) {
-        // Floating fixed widget in bottom-right corner for web audio
-        this.host.style.setProperty("bottom", "64px", "important");
-        this.host.style.setProperty("right", "24px", "important");
-        this.host.style.setProperty("top", "auto", "important");
-        this.host.style.setProperty("left", "auto", "important");
-      } else {
-        // Default top-right inside video player
-        this.host.style.setProperty("top", "14px", "important");
-        this.host.style.setProperty("right", "16px", "important");
-        this.host.style.setProperty("left", "auto", "important");
+        this.host.style.setProperty("left", `${Math.round(left)}px`, "important");
+        this.host.style.setProperty("top", `${Math.round(top)}px`, "important");
+      } else if (
+        this.mediaType === "video" &&
+        this.anchorEl &&
+        this.anchorEl !== document.body &&
+        this.anchorEl !== document.documentElement
+      ) {
+        if (!document.contains(this.anchorEl)) {
+          this.hidePanel(true);
+          this.host.style.setProperty("visibility", "hidden", "important");
+          return;
+        }
+
+        const anchorStyle = window.getComputedStyle(this.anchorEl);
+        if (
+          anchorStyle.display === "none" ||
+          anchorStyle.visibility === "hidden" ||
+          parseFloat(anchorStyle.opacity || "1") <= 0.1
+        ) {
+          this.hidePanel(true);
+          this.host.style.setProperty("visibility", "hidden", "important");
+          return;
+        }
+
+        let rect = this.anchorEl.getBoundingClientRect();
+        if (rect.width < 100 || rect.height < 60) {
+          if (this.media && this.media !== this.anchorEl && document.contains(this.media)) {
+            rect = this.media.getBoundingClientRect();
+          }
+        }
+
+        if (
+          rect.width < 100 ||
+          rect.height < 60 ||
+          rect.bottom < 0 ||
+          rect.top > vh ||
+          rect.right < 0 ||
+          rect.left > vw
+        ) {
+          this.hidePanel(true);
+          this.host.style.setProperty("visibility", "hidden", "important");
+          return;
+        }
+
+        this.host.style.setProperty("visibility", "visible", "important");
+
+        let top;
+        let left;
+        if (rect.top >= pillH + 14) {
+          // Place cleanly above top-right edge of video so player buttons (CC/settings/fullscreen) are never overlapped
+          top = rect.top - pillH - 6;
+          left = Math.max(8, Math.min(vw - pillW - 8, rect.right - pillW));
+        } else {
+          // Video touches top edge or is fullscreen: anchor top-left away from top-right player controls
+          top = Math.max(8, Math.min(vh - pillH - 8, rect.top + 12));
+          left = Math.max(8, Math.min(vw - pillW - 8, rect.left + 12));
+        }
+
+        this.host.style.setProperty("right", "auto", "important");
         this.host.style.setProperty("bottom", "auto", "important");
+        this.host.style.setProperty("left", `${Math.round(left)}px`, "important");
+        this.host.style.setProperty("top", `${Math.round(top)}px`, "important");
+      } else {
+        const containerRect = this.container
+          ? this.container.getBoundingClientRect()
+          : { height: 0, bottom: 0 };
+        const isHorizontalBottomBar =
+          this.mediaType === "audio" &&
+          containerRect.height > 0 &&
+          containerRect.bottom >= vh - 80;
+        const bottomOffset = isHorizontalBottomBar ? Math.round(Math.max(containerRect.height, 48) + 12) : 64;
+        const left = Math.max(8, vw - pillW - 24);
+        const top = Math.max(8, vh - pillH - bottomOffset);
+
+        this.host.style.setProperty("visibility", "visible", "important");
+        this.host.style.setProperty("right", "auto", "important");
+        this.host.style.setProperty("bottom", "auto", "important");
+        this.host.style.setProperty("left", `${Math.round(left)}px`, "important");
+        this.host.style.setProperty("top", `${Math.round(top)}px`, "important");
       }
+
+      if (this.isMenuOpen) {
+        this.positionDropdownMenu();
+      }
+    }
+
+    positionDropdownMenu() {
+      const pillBar = this.shadow?.getElementById("pillBar");
+      const qualityMenu = this.shadow?.getElementById("qualityMenu");
+      if (!pillBar || !qualityMenu) return;
+
+      const pillRect = pillBar.getBoundingClientRect();
+      const menuWidth = qualityMenu.offsetWidth || 230;
+      const menuHeight = qualityMenu.offsetHeight || 220;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+
+      if (pillRect.bottom + menuHeight + 12 <= vh) {
+        qualityMenu.style.top = "calc(100% + 6px)";
+        qualityMenu.style.bottom = "auto";
+      } else {
+        qualityMenu.style.bottom = "calc(100% + 6px)";
+        qualityMenu.style.top = "auto";
+      }
+
+      const desiredLeft = pillRect.right - menuWidth;
+      const clampedLeft = Math.max(8, Math.min(vw - menuWidth - 8, desiredLeft));
+      qualityMenu.style.left = `${Math.round(clampedLeft - pillRect.left)}px`;
+      qualityMenu.style.right = "auto";
     }
 
     findPlayerContainer() {
@@ -506,7 +672,7 @@
           font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI Variable Display", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
           user-select: none;
           -webkit-user-select: none;
-          pointer-events: auto !important;
+          pointer-events: none !important;
           isolation: isolate !important;
         }
 
@@ -515,10 +681,9 @@
         }
 
         .panel-wrap {
-          display: flex;
-          flex-direction: column;
-          align-items: flex-end;
-          gap: 6px;
+          position: relative;
+          display: inline-block;
+          width: max-content;
           opacity: 0;
           transform: translateY(-4px) scale(0.98);
           transition: opacity 0.22s cubic-bezier(0.16, 1, 0.3, 1), transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
@@ -528,7 +693,13 @@
         .panel-wrap.visible {
           opacity: 1;
           transform: translateY(0) scale(1);
-          pointer-events: auto;
+          pointer-events: none;
+        }
+
+        .panel-wrap.visible .pill,
+        .panel-wrap.visible .menu.open,
+        .panel-wrap.visible .toast.visible {
+          pointer-events: auto !important;
         }
 
         .panel-wrap.dragging {
@@ -679,17 +850,20 @@
           pointer-events: none;
         }
 
-        /* Dropdown Menu - 100% OPAQUE */
+        /* Dropdown Menu - 100% OPAQUE & out-of-flow so opening never shifts the pill */
         .menu {
           display: none;
+          position: absolute !important;
+          z-index: 10;
           width: 230px;
+          max-height: calc(100vh - 24px);
+          overflow-y: auto;
           background: #0f172a !important; /* Solid opaque */
           border: 1px solid rgba(255, 255, 255, 0.22);
           border-radius: 8px;
           padding: 6px;
           box-shadow: 0 18px 40px rgba(0, 0, 0, 0.9);
           animation: menuFadeIn 0.15s ease-out;
-          pointer-events: auto !important;
           box-sizing: border-box;
         }
 
@@ -767,9 +941,14 @@
           margin: 4px 0;
         }
 
-        /* Feedback Toast */
+        /* Feedback Toast (out-of-flow so appearing never shifts the pill) */
         .toast {
           display: none;
+          position: absolute !important;
+          z-index: 11;
+          white-space: nowrap;
+          right: 0;
+          top: calc(100% + 6px);
           align-items: center;
           gap: 6px;
           padding: 6px 12px;
@@ -921,7 +1100,7 @@
       const sniffedContainer = this.shadow.getElementById("sniffedContainer");
       const sniffedList = this.shadow.getElementById("sniffedList");
 
-      // Prevent mouse/pointer/touch event from escaping to the underlying page
+      // Prevent mouse/pointer/touch events on interactive parts from escaping to the underlying page
       const BUBBLE_STOP_EVENTS = [
         "pointerdown",
         "pointerup",
@@ -937,27 +1116,49 @@
       ];
 
       BUBBLE_STOP_EVENTS.forEach((evt) => {
-        this.host.addEventListener(evt, (e) => {
+        panelWrap.addEventListener(evt, (e) => {
           e.stopPropagation();
         });
       });
 
-      // Hover on host maintains visibility
-      this.host.addEventListener("mouseenter", () => {
+      // Drag state must be declared before hover handlers reference it
+      let isDragging = false;
+      let hasDragged = false;
+      let startPointerX = 0;
+      let startPointerY = 0;
+      let startHostLeft = 0;
+      let startHostTop = 0;
+      let lastDragEndTime = 0;
+
+      // Hover on visible pill/menu maintains visibility
+      const onPanelEnter = () => {
         this.isMouseOverPanel = true;
         this.showPanel();
         this.clearHideTimer();
-      });
+      };
 
-      this.host.addEventListener("mouseleave", () => {
+      const onPanelLeave = () => {
+        if (pillBar.matches(":hover") || qualityMenu.matches(":hover")) return;
         this.isMouseOverPanel = false;
         if (!this.isMenuOpen && !isDragging) {
           this.scheduleHide(2000);
         }
-      });
+      };
+
+      pillBar.addEventListener("mouseenter", onPanelEnter);
+      pillBar.addEventListener("mouseleave", onPanelLeave);
+      qualityMenu.addEventListener("mouseenter", onPanelEnter);
+      qualityMenu.addEventListener("mouseleave", onPanelLeave);
 
       // Hover on video/audio container reveals panel
-      if (container && container !== document.body) {
+      const hoverTarget =
+        container && container !== document.body && container !== document.documentElement
+          ? container
+          : this.media && this.media !== document.body
+            ? this.media
+            : null;
+
+      if (hoverTarget) {
         const onContainerEnter = () => {
           if (!this.isDismissed && floatingButtonEnabled) {
             this.showPanel();
@@ -967,13 +1168,13 @@
 
         const onContainerLeave = () => {
           if (!this.isMouseOverPanel && !this.isMenuOpen && !isDragging) {
-            this.scheduleHide(1800);
+            this.scheduleHide(this.mediaType === "audio" ? 1800 : 600);
           }
         };
 
-        container.addEventListener("mouseenter", onContainerEnter);
-        container.addEventListener("mouseleave", onContainerLeave);
-        container.addEventListener("mousemove", () => {
+        hoverTarget.addEventListener("mouseenter", onContainerEnter);
+        hoverTarget.addEventListener("mouseleave", onContainerLeave);
+        hoverTarget.addEventListener("mousemove", () => {
           if (!this.isDismissed && floatingButtonEnabled) {
             this.showPanel();
             if (!this.isMouseOverPanel && !this.isMenuOpen && !isDragging) {
@@ -983,15 +1184,31 @@
         });
       }
 
-      // Drag & Drop System
-      let isDragging = false;
-      let hasDragged = false;
-      let startPointerX = 0;
-      let startPointerY = 0;
-      let startHostLeft = 0;
-      let startHostTop = 0;
-      let lastDragEndTime = 0;
+      // Track viewport scroll, resize, and fullscreen changes so root-mounted pill follows the player
+      let rafPending = false;
+      const throttledUpdate = () => {
+        if (this.isDestroyed || rafPending || isDragging || this.isDismissed) return;
+        rafPending = true;
+        requestAnimationFrame(() => {
+          rafPending = false;
+          this.updatePosition();
+        });
+      };
 
+      this._onScrollResize = throttledUpdate;
+      window.addEventListener("scroll", throttledUpdate, { capture: true, passive: true });
+      window.addEventListener("resize", throttledUpdate, { passive: true });
+
+      const onFullscreenChange = () => {
+        if (this.isDestroyed) return;
+        this.mountHost();
+        this.updatePosition();
+      };
+      this._onFullscreenChange = onFullscreenChange;
+      document.addEventListener("fullscreenchange", onFullscreenChange);
+      document.addEventListener("webkitfullscreenchange", onFullscreenChange);
+
+      // Drag & Drop System (viewport-clamped on fixed host)
       const startDrag = (e) => {
         if (e.button !== 0) return; // Left mouse click only
 
@@ -1000,18 +1217,14 @@
         startPointerX = e.clientX;
         startPointerY = e.clientY;
 
-        const hostRect = this.host.getBoundingClientRect();
-        const baseRect = this.isFixed
-          ? { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight }
-          : container.getBoundingClientRect();
-
-        startHostLeft = hostRect.left - baseRect.left;
-        startHostTop = hostRect.top - baseRect.top;
+        const pillRect = pillBar.getBoundingClientRect();
+        startHostLeft = pillRect.left;
+        startHostTop = pillRect.top;
 
         this.host.style.setProperty("right", "auto", "important");
         this.host.style.setProperty("bottom", "auto", "important");
-        this.host.style.setProperty("left", `${startHostLeft}px`, "important");
-        this.host.style.setProperty("top", `${startHostTop}px`, "important");
+        this.host.style.setProperty("left", `${Math.round(startHostLeft)}px`, "important");
+        this.host.style.setProperty("top", `${Math.round(startHostTop)}px`, "important");
 
         panelWrap.classList.add("dragging");
         this.clearHideTimer();
@@ -1035,27 +1248,24 @@
           e.preventDefault();
           e.stopPropagation();
 
-          const baseRect = this.isFixed
-            ? { width: window.innerWidth, height: window.innerHeight }
-            : container.getBoundingClientRect();
-          const hostRect = this.host.getBoundingClientRect();
+          const pillRect = pillBar.getBoundingClientRect();
+          const pillW = pillRect.width || 185;
+          const pillH = pillRect.height || 34;
 
           let newLeft = startHostLeft + dx;
           let newTop = startHostTop + dy;
 
-          const maxLeft = Math.max(8, baseRect.width - hostRect.width - 8);
-          const maxTop = Math.max(8, baseRect.height - hostRect.height - 8);
+          const maxLeft = Math.max(8, window.innerWidth - pillW - 8);
+          const maxTop = Math.max(8, window.innerHeight - pillH - 8);
 
           newLeft = Math.max(8, Math.min(maxLeft, newLeft));
           newTop = Math.max(8, Math.min(maxTop, newTop));
 
-          this.host.style.setProperty("left", `${newLeft}px`, "important");
-          this.host.style.setProperty("top", `${newTop}px`, "important");
+          this.host.style.setProperty("left", `${Math.round(newLeft)}px`, "important");
+          this.host.style.setProperty("top", `${Math.round(newTop)}px`, "important");
 
-          if (newLeft < 200) {
-            panelWrap.style.alignItems = "flex-start";
-          } else {
-            panelWrap.style.alignItems = "flex-end";
+          if (this.isMenuOpen) {
+            this.positionDropdownMenu();
           }
         }
       };
@@ -1074,17 +1284,20 @@
           e.preventDefault();
           e.stopPropagation();
 
-          const baseWidth = this.isFixed ? window.innerWidth : container.getBoundingClientRect().width;
-          const baseHeight = this.isFixed ? window.innerHeight : container.getBoundingClientRect().height;
+          const baseWidth = Math.max(window.innerWidth, 1);
+          const baseHeight = Math.max(window.innerHeight, 1);
           const currentLeft = parseFloat(this.host.style.left) || 8;
           const currentTop = parseFloat(this.host.style.top) || 8;
-          const xRatio = currentLeft / Math.max(baseWidth, 1);
-          const yRatio = currentTop / Math.max(baseHeight, 1);
+          const xRatio = currentLeft / baseWidth;
+          const yRatio = currentTop / baseHeight;
+
+          this.savedPos = { xRatio, yRatio };
+          this.hasCustomPosition = true;
 
           try {
             localStorage.setItem(
               `getly_floating_panel_pos_${this.mediaType}`,
-              JSON.stringify({ xRatio, yRatio })
+              JSON.stringify(this.savedPos)
             );
           } catch (_) {}
         }
@@ -1122,6 +1335,7 @@
         this.isMenuOpen = !this.isMenuOpen;
         if (this.isMenuOpen) {
           qualityMenu.classList.add("open");
+          this.positionDropdownMenu();
           this.populateSniffedStreams(sniffedContainer, sniffedList);
         } else {
           qualityMenu.classList.remove("open");
@@ -1139,75 +1353,99 @@
         });
       });
 
+      btnClose.addEventListener("pointerdown", (e) => {
+        e.stopPropagation();
+      });
+
       btnClose.addEventListener("click", (e) => {
         e.stopPropagation();
         e.preventDefault();
-        this.isDismissed = true;
-        this.hidePanel();
+        this.dismiss();
       });
 
-      document.addEventListener("click", (e) => {
-        if (this.isMenuOpen && !this.host.contains(e.target)) {
+      this._onDocClick = (e) => {
+        if (this.isDestroyed) return;
+        const path = e.composedPath ? e.composedPath() : [];
+        if (this.isMenuOpen && !path.includes(this.host) && !this.host.contains(e.target)) {
           this.isMenuOpen = false;
           qualityMenu.classList.remove("open");
           if (!this.isMouseOverPanel) {
             this.scheduleHide(1500);
           }
         }
-      });
+      };
+      document.addEventListener("click", this._onDocClick);
     }
 
     populateSniffedStreams(containerEl, listEl) {
       if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.sendMessage) return;
 
-      chrome.runtime.sendMessage({ type: "GET_TAB_MEDIA" }, (response) => {
-        if (chrome.runtime.lastError || !response || !Array.isArray(response.media) || response.media.length === 0) {
-          containerEl.style.display = "none";
-          return;
-        }
+      try {
+        chrome.runtime.sendMessage({ type: "GET_TAB_MEDIA" }, (response) => {
+          if (chrome.runtime.lastError || !response || !Array.isArray(response.media) || response.media.length === 0) {
+            containerEl.style.display = "none";
+            if (this.isMenuOpen) this.positionDropdownMenu();
+            return;
+          }
 
-        containerEl.style.display = "block";
-        listEl.innerHTML = "";
+          containerEl.style.display = "block";
+          listEl.innerHTML = "";
 
-        const streams = response.media.slice(-4);
-        streams.forEach((item) => {
-          const itemBtn = document.createElement("button");
-          itemBtn.className = "menu-item";
-          const isAudioBadge =
-            (item.formatBadge || "").toLowerCase() === "mp3" || (item.formatBadge || "").toLowerCase() === "audio";
-          itemBtn.innerHTML = `
-            <span class="item-left">
-              <span class="item-icon">${isAudioBadge ? "🎵" : "⚡"}</span>
-              <span style="max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${item.filename}</span>
-            </span>
-            <span class="item-badge">${item.formatBadge || "MEDIA"}</span>
-          `;
-          itemBtn.addEventListener("click", (e) => {
-            e.stopPropagation();
-            e.preventDefault();
-            this.isMenuOpen = false;
-            this.shadow.getElementById("qualityMenu").classList.remove("open");
-            chrome.runtime.sendMessage(
-              {
-                type: "DOWNLOAD_MEDIA_ITEM",
-                item: item,
-                referer: window.location.href,
-              },
-              (res) => {
-                if (res && res.success) {
-                  this.showToast("Inviato a Getly!");
-                } else {
-                  this.showToast("Errore di invio", true);
-                }
+          const streams = response.media.slice(-4);
+          streams.forEach((item) => {
+            const itemBtn = document.createElement("button");
+            itemBtn.className = "menu-item";
+            const isAudioBadge =
+              (item.formatBadge || "").toLowerCase() === "mp3" || (item.formatBadge || "").toLowerCase() === "audio";
+            itemBtn.innerHTML = `
+              <span class="item-left">
+                <span class="item-icon">${isAudioBadge ? "🎵" : "⚡"}</span>
+                <span style="max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${item.filename}</span>
+              </span>
+              <span class="item-badge">${item.formatBadge || "MEDIA"}</span>
+            `;
+            itemBtn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              e.preventDefault();
+              this.isMenuOpen = false;
+              this.shadow.getElementById("qualityMenu").classList.remove("open");
+              try {
+                chrome.runtime.sendMessage(
+                  {
+                    type: "DOWNLOAD_MEDIA_ITEM",
+                    item: item,
+                    referer: window.location.href,
+                  },
+                  (res) => {
+                    if (chrome.runtime.lastError) {
+                      this.showToast(`Errore: ${chrome.runtime.lastError.message}`, true);
+                      return;
+                    }
+                    if (res && res.success) {
+                      this.showToast("Inviato a Getly!");
+                    } else {
+                      this.showToast((res && res.error) || "Errore di invio", true);
+                    }
+                  }
+                );
+              } catch (_) {
+                this.showToast("Estensione ricaricata: aggiorna la pagina", true);
               }
-            );
+            });
+            listEl.appendChild(itemBtn);
           });
-          listEl.appendChild(itemBtn);
+
+          if (this.isMenuOpen) {
+            this.positionDropdownMenu();
+          }
         });
-      });
+      } catch (_) {}
     }
 
     triggerDownload(format) {
+      if (this.isSending) return;
+      this.isSending = true;
+
       const targetUrl = resolveMediaTargetUrl(this.media);
       const title = extractMediaTitle(this.media, this.mediaType);
 
@@ -1215,33 +1453,55 @@
       const defaultText = this.mediaType === "audio" ? "Scarica audio" : "Scarica video";
       if (btnText) btnText.textContent = "Invio...";
 
-      chrome.runtime.sendMessage(
-        {
-          type: "DOWNLOAD_MEDIA_FROM_PAGE",
-          mediaType: this.mediaType,
-          url: targetUrl,
-          title: title,
-          format: format,
-          referer: window.location.href,
-          mediaSrc: this.media ? this.media.currentSrc || this.media.src || "" : "",
-        },
-        (response) => {
-          if (btnText) btnText.textContent = defaultText;
+      let settled = false;
+      const safetyTimer = setTimeout(() => {
+        finish(false, "Timeout invio a Getly");
+      }, 10000);
 
-          if (response && response.success) {
-            const isAudioDownload = this.mediaType === "audio" || (format && format.startsWith("audio"));
-            this.showToast(isAudioDownload ? "🎵 Audio inviato a Getly!" : "✓ Inviato a Getly!");
-          } else {
-            const err = response && response.error ? response.error : "Getly offline";
-            this.showToast(`Errore: ${err}`, true);
+      const finish = (ok, toastMessage) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(safetyTimer);
+        this.isSending = false;
+        if (btnText) btnText.textContent = defaultText;
+        this.showToast(toastMessage, !ok);
+      };
+
+      try {
+        chrome.runtime.sendMessage(
+          {
+            type: "DOWNLOAD_MEDIA_FROM_PAGE",
+            mediaType: this.mediaType,
+            url: targetUrl,
+            title: title,
+            format: format,
+            referer: window.location.href,
+            mediaSrc: this.media ? this.media.currentSrc || this.media.src || "" : "",
+          },
+          (response) => {
+            if (chrome.runtime.lastError) {
+              finish(false, `Errore: ${chrome.runtime.lastError.message || "Estensione non raggiungibile"}`);
+              return;
+            }
+
+            if (response && response.success) {
+              const isAudioDownload = this.mediaType === "audio" || (format && format.startsWith("audio"));
+              finish(true, isAudioDownload ? "🎵 Audio inviato a Getly!" : "✓ Inviato a Getly!");
+            } else {
+              const err = response && response.error ? response.error : "Getly offline";
+              finish(false, `Errore: ${err}`);
+            }
           }
-        }
-      );
+        );
+      } catch (_) {
+        finish(false, "Estensione ricaricata: aggiorna la pagina");
+      }
     }
 
     showToast(message, isError = false) {
       const toast = this.shadow.getElementById("feedbackToast");
       const toastMsg = this.shadow.getElementById("toastMsg");
+      const pillBar = this.shadow.getElementById("pillBar");
       if (!toast || !toastMsg) return;
 
       toastMsg.textContent = message;
@@ -1254,21 +1514,106 @@
       }
 
       toast.classList.add("visible");
+
+      if (pillBar) {
+        const pillRect = pillBar.getBoundingClientRect();
+        const toastW = toast.offsetWidth || 180;
+        const toastH = toast.offsetHeight || 30;
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+
+        if (pillRect.bottom + toastH + 12 <= vh) {
+          toast.style.top = "calc(100% + 6px)";
+          toast.style.bottom = "auto";
+        } else {
+          toast.style.bottom = "calc(100% + 6px)";
+          toast.style.top = "auto";
+        }
+
+        const desiredLeft = pillRect.right - toastW;
+        const clampedLeft = Math.max(8, Math.min(vw - toastW - 8, desiredLeft));
+        toast.style.left = `${Math.round(clampedLeft - pillRect.left)}px`;
+        toast.style.right = "auto";
+      }
+
       setTimeout(() => {
         toast.classList.remove("visible");
       }, 3000);
     }
 
     showPanel() {
-      if (this.isDismissed || !floatingButtonEnabled) return;
+      if (this.isDestroyed || this.isDismissed || !floatingButtonEnabled) return;
+      if (this.media && !document.contains(this.media)) {
+        this.destroy();
+        return;
+      }
+
+      // Enforce exclusivity: at most one visible floating bar at a time
+      if (currentVisiblePanel && currentVisiblePanel !== this && !currentVisiblePanel.isMenuOpen) {
+        currentVisiblePanel.hidePanel(true);
+      }
+      for (const other of allPanelInstances) {
+        if (other !== this && !other.isMenuOpen) {
+          other.hidePanel(true);
+        }
+      }
+
+      this.mountHost();
+      this.updatePosition();
       const wrap = this.shadow.getElementById("panelWrap");
       if (wrap) wrap.classList.add("visible");
+      currentVisiblePanel = this;
     }
 
-    hidePanel() {
-      if (this.isMenuOpen || this.isMouseOverPanel) return;
-      const wrap = this.shadow.getElementById("panelWrap");
+    hidePanel(force = false) {
+      if (!force && (this.isMenuOpen || this.isMouseOverPanel)) return;
+      const wrap = this.shadow?.getElementById("panelWrap");
       if (wrap) wrap.classList.remove("visible");
+      if (currentVisiblePanel === this) {
+        currentVisiblePanel = null;
+      }
+    }
+
+    dismiss() {
+      this.isDismissed = true;
+      this.isMenuOpen = false;
+      this.isMouseOverPanel = false;
+      this.clearHideTimer();
+      const qualityMenu = this.shadow?.getElementById("qualityMenu");
+      if (qualityMenu) qualityMenu.classList.remove("open");
+      this.hidePanel(true);
+      if (this.host) {
+        this.host.setAttribute("data-dismissed", "1");
+        this.host.style.setProperty("display", "none", "important");
+      }
+    }
+
+    destroy() {
+      if (this.isDestroyed) return;
+      this.isDestroyed = true;
+      this.isMenuOpen = false;
+      this.isMouseOverPanel = false;
+      this.clearHideTimer();
+
+      if (this._onScrollResize) {
+        window.removeEventListener("scroll", this._onScrollResize, { capture: true });
+        window.removeEventListener("resize", this._onScrollResize);
+      }
+      if (this._onFullscreenChange) {
+        document.removeEventListener("fullscreenchange", this._onFullscreenChange);
+        document.removeEventListener("webkitfullscreenchange", this._onFullscreenChange);
+      }
+      if (this._onDocClick) {
+        document.removeEventListener("click", this._onDocClick);
+      }
+
+      if (this.host && this.host.parentNode) {
+        this.host.parentNode.removeChild(this.host);
+      }
+      allPanelInstances.delete(this);
+      if (currentVisiblePanel === this) {
+        currentVisiblePanel = null;
+      }
     }
 
     scheduleHide(delayMs) {
@@ -1288,7 +1633,8 @@
 
   function toggleAllPanelsVisibility(enabled) {
     document.querySelectorAll(".getly-media-panel-host").forEach((host) => {
-      host.style.display = enabled ? "block" : "none";
+      if (host.getAttribute("data-dismissed") === "1") return;
+      host.style.setProperty("display", enabled ? "block" : "none", "important");
     });
   }
 
@@ -1420,13 +1766,17 @@
 
     if (isVideo) {
       const rect = media.getBoundingClientRect();
-      const isVisible = rect.width >= 160 || rect.height >= 100 || media.offsetWidth >= 160;
+      const isVisible = isElementActuallyVisible(media);
       const isYouTubePlayer =
         window.location.hostname.includes("youtube.com") &&
         media.closest("#movie_player, .html5-video-player") !== null;
       const isMusicSite = type === "audio";
 
       if (!isVisible && !isYouTubePlayer && !isMusicSite) {
+        return;
+      }
+
+      if (isDecorativeAutoplayVideo(media) && (rect.width < 320 || rect.height < 180)) {
         return;
       }
     } else if (isAudio) {
@@ -1439,7 +1789,9 @@
       }
     }
 
-    const panel = new MediaPanelInstance(media, type);
+    const panel = new MediaPanelInstance(media, type, {
+      autoShow: shouldAutoShowPanel(media, type),
+    });
     activePanels.set(media, panel);
   }
 
@@ -1447,6 +1799,13 @@
    * Scans document for both video and audio elements
    */
   function scanAndAttachMedia() {
+    // Prune panels whose <video>/<audio> element was removed from the DOM (e.g. carousel slide / SPA change)
+    for (const panel of Array.from(allPanelInstances)) {
+      if (panel.media && !document.contains(panel.media)) {
+        panel.destroy();
+      }
+    }
+
     checkActiveMusicPlayers();
 
     const mediaElements = document.querySelectorAll("video, audio");
@@ -1462,6 +1821,14 @@
   const onMediaPlaybackStarted = (e) => {
     const target = e.target;
     if (!target || !(target instanceof HTMLMediaElement)) return;
+
+    // Never auto-popup for muted looping background videos (e.g. Steam micro-trailers / store previews)
+    if (
+      target.tagName.toLowerCase() === "video" &&
+      (isDecorativeAutoplayVideo(target) || (target.muted && !target.controls))
+    ) {
+      return;
+    }
 
     let panel = activePanels.get(target);
     if (!panel) {

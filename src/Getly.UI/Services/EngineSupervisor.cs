@@ -11,7 +11,7 @@ namespace Getly.UI.Services;
 /// Enforces anti-zombie lifetime binding via Windows Job Object, redirects diagnostic logs asynchronously,
 /// and handles controlled startup and teardown without deadlocks.
 /// </summary>
-public sealed class EngineSupervisor : IDisposable
+public sealed partial class EngineSupervisor : IDisposable
 {
     private readonly JobObjectManager _jobObject;
     private Process? _engineProcess;

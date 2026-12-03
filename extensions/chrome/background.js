@@ -117,6 +117,35 @@ async function extractFullCookieHeader(targetUrl, referrerUrl) {
     .join("; ");
 }
 
+async function extractFullCookieHeaderWithTimeout(targetUrl, referrerUrl, timeoutMs = 2500) {
+  let timerId = null;
+  try {
+    return await Promise.race([
+      extractFullCookieHeader(targetUrl, referrerUrl),
+      new Promise((resolve) => {
+        timerId = setTimeout(() => resolve(""), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timerId) clearTimeout(timerId);
+  }
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
+  const controller = new AbortController();
+  const timerId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (err && err.name === "AbortError") {
+      throw new Error("Timeout connessione a Getly (porta 9666)");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timerId);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 1. Settings Initialization & State Sync
 // ---------------------------------------------------------------------------
@@ -196,7 +225,7 @@ chrome.downloads.onCreated.addListener(async (downloadItem) => {
     chrome.downloads.erase({ id: downloadItem.id });
   });
 
-  // Extract clean filename
+  // Extract clean filename (browser item -> signed-URL disposition -> query params -> path -> fragment)
   let filename = "";
   if (downloadItem.filename) {
     filename = downloadItem.filename.split(/[\\/]/).pop();
@@ -204,9 +233,40 @@ chrome.downloads.onCreated.addListener(async (downloadItem) => {
   if (!filename && url) {
     try {
       const parsedUrl = new URL(url);
-      const name = parsedUrl.pathname.split("/").pop();
-      if (name && name.includes(".")) {
-        filename = decodeURIComponent(name);
+      for (const [key, val] of parsedUrl.searchParams.entries()) {
+        const lowerKey = key.toLowerCase();
+        if (lowerKey === "rscd" || lowerKey === "response-content-disposition") {
+          const decoded = decodeURIComponent(val);
+          const starMatch = decoded.match(/filename\*\s*=\s*(?:[^']*'[^']*')?([^;\r\n]+)/i);
+          const plainMatch = decoded.match(/filename\s*=\s*"?([^";\r\n]+)"?/i);
+          const candidate = (starMatch && starMatch[1]) || (plainMatch && plainMatch[1]) || "";
+          const clean = candidate.trim().replace(/^["']|["']$/g, "").split(/[\\/]/).pop();
+          if (clean && clean.includes(".")) {
+            filename = decodeURIComponent(clean);
+            break;
+          }
+        }
+      }
+      if (!filename) {
+        for (const param of ["filename", "file", "name", "fn", "download", "attname"]) {
+          const val = parsedUrl.searchParams.get(param);
+          if (val && val.includes(".")) {
+            filename = decodeURIComponent(val).split(/[\\/]/).pop();
+            break;
+          }
+        }
+      }
+      if (!filename) {
+        const name = parsedUrl.pathname.split("/").pop();
+        if (name && name.includes(".")) {
+          filename = decodeURIComponent(name);
+        }
+      }
+      if (!filename && parsedUrl.hash) {
+        const fragName = decodeURIComponent(parsedUrl.hash.replace(/^#/, "").split("?")[0]).split(/[\\/]/).pop();
+        if (fragName && fragName.includes(".")) {
+          filename = fragName;
+        }
       }
     } catch (_) {}
   }
@@ -510,7 +570,7 @@ async function sendMediaToGetly(mediaItem, refererUrl) {
     } catch (_) {}
   }
 
-  const cookieString = await extractFullCookieHeader(mediaItem.url, effectiveReferer);
+  const cookieString = await extractFullCookieHeaderWithTimeout(mediaItem.url, effectiveReferer);
   const mediaCategory = detectCategory(mediaItem.filename || mediaItem.url, mediaItem.mimeType);
 
   const payload = {
@@ -526,11 +586,15 @@ async function sendMediaToGetly(mediaItem, refererUrl) {
     auto_start: true,
   };
 
-  return fetch(`${GETLY_API_BASE}/add`, {
+  const response = await fetchWithTimeout(`${GETLY_API_BASE}/add`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
-  }).then((r) => r.json());
+  });
+  if (!response.ok) {
+    throw new Error(`Local daemon returned status ${response.status}`);
+  }
+  return await response.json();
 }
 
 /**
@@ -569,8 +633,8 @@ async function downloadMediaFromPage(request, sender) {
     customFormat = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best";
   }
 
-  // Extract cookies
-  const cookieString = await extractFullCookieHeader(targetUrl, refererUrl);
+  // Extract cookies with timeout guard so slow cookie DBs never hang UI
+  const cookieString = await extractFullCookieHeaderWithTimeout(targetUrl, refererUrl);
 
   let cleanFilename = "";
   if (request.title) {
@@ -595,7 +659,7 @@ async function downloadMediaFromPage(request, sender) {
     auto_start: true,
   };
 
-  const response = await fetch(`${GETLY_API_BASE}/add`, {
+  const response = await fetchWithTimeout(`${GETLY_API_BASE}/add`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -613,7 +677,7 @@ async function downloadMediaFromPage(request, sender) {
 // ---------------------------------------------------------------------------
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.type === "CHECK_STATUS") {
-    fetch(`${GETLY_API_BASE}/health`)
+    fetchWithTimeout(`${GETLY_API_BASE}/health`, {}, 3000)
       .then((r) => r.json())
       .then((data) => sendResponse({ online: true, version: data.version, app: data.app }))
       .catch(() => sendResponse({ online: false }));
@@ -630,14 +694,14 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.type === "DOWNLOAD_VIDEO_FROM_PAGE" || request.type === "DOWNLOAD_MEDIA_FROM_PAGE") {
     downloadMediaFromPage(request, sender)
       .then((res) => sendResponse({ success: true, result: res }))
-      .catch((err) => sendResponse({ success: false, error: err.message }));
+      .catch((err) => sendResponse({ success: false, error: err?.message || String(err) }));
     return true;
   }
 
   if (request.type === "DOWNLOAD_MEDIA_ITEM") {
     sendMediaToGetly(request.item, request.referer)
       .then((res) => sendResponse({ success: true, result: res }))
-      .catch((err) => sendResponse({ success: false, error: err.message }));
+      .catch((err) => sendResponse({ success: false, error: err?.message || String(err) }));
     return true;
   }
 
@@ -645,7 +709,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     const list = mediaByTab.get(request.tabId) || [];
     Promise.all(list.map((item) => sendMediaToGetly(item, request.referer)))
       .then((results) => sendResponse({ success: true, count: results.length }))
-      .catch((err) => sendResponse({ success: false, error: err.message }));
+      .catch((err) => sendResponse({ success: false, error: err?.message || String(err) }));
     return true;
   }
 
@@ -717,10 +781,10 @@ async function sendBatchToGetly(items, refererUrl) {
   return await response.json();
 }
 
-// Helper category classifier
+// Helper category classifier (returns null when unknown so backend probe decides)
 function detectCategory(filename, mime) {
   const lower = (filename || "").toLowerCase();
-  const lowerMime = (mime || "").toLowerCase();
+  const lowerMime = (mime || "").toLowerCase().split(";")[0].trim();
 
   if (
     lower.startsWith("magnet:") ||
@@ -735,7 +799,7 @@ function detectCategory(filename, mime) {
     lowerMime.startsWith("audio/") ||
     lower.endsWith(".mp3") || lower.endsWith(".m4a") || lower.endsWith(".aac") ||
     lower.endsWith(".flac") || lower.endsWith(".wav") || lower.endsWith(".ogg") ||
-    lower.endsWith(".opus")
+    lower.endsWith(".opus") || lower.endsWith(".wma")
   ) {
     return "Audio";
   }
@@ -749,31 +813,67 @@ function detectCategory(filename, mime) {
   ) {
     return "Video";
   }
+
   if (
-    lower.endsWith(".zip") || lower.endsWith(".rar") || lower.endsWith(".7z") ||
-    lower.endsWith(".tar") || lower.endsWith(".gz") || lower.endsWith(".tgz") ||
-    lower.endsWith(".bz2") || lower.endsWith(".xz") || lower.endsWith(".7-zip") ||
-    lower.includes(".tar.gz")
-  ) {
-    return "Archivi";
-  }
-  if (
-    lower.endsWith(".exe") || lower.endsWith(".msi") || lower.endsWith(".apk") ||
-    lower.endsWith(".dmg") || lower.endsWith(".pkg") || lower.endsWith(".deb") ||
-    lower.endsWith(".rpm") || lower.endsWith(".iso") || lower.endsWith(".bin") ||
-    lower.endsWith(".appimage")
+    lower.endsWith(".jar") || lower.endsWith(".exe") || lower.endsWith(".msi") ||
+    lower.endsWith(".msix") || lower.endsWith(".msixbundle") ||
+    lower.endsWith(".appx") || lower.endsWith(".appxbundle") ||
+    lower.endsWith(".apk") || lower.endsWith(".dmg") || lower.endsWith(".pkg") ||
+    lower.endsWith(".deb") || lower.endsWith(".rpm") || lower.endsWith(".appimage") ||
+    lower.endsWith(".bat") || lower.endsWith(".cmd") || lower.endsWith(".ps1") ||
+    lowerMime.includes("java-archive") || lowerMime.includes("x-msdownload") ||
+    lowerMime.includes("x-msi") || lowerMime.includes("x-ms-installer")
   ) {
     return "Programmi";
   }
+
+  if (
+    lower.endsWith(".zip") || lower.endsWith(".rar") || lower.endsWith(".7z") ||
+    lower.endsWith(".tar") || lower.endsWith(".gz") || lower.endsWith(".tgz") ||
+    lower.endsWith(".bz2") || lower.endsWith(".tbz2") || lower.endsWith(".xz") ||
+    lower.endsWith(".txz") || lower.endsWith(".zst") || lower.endsWith(".zstd") ||
+    lower.endsWith(".tzst") || lower.endsWith(".lz4") || lower.endsWith(".tlz4") ||
+    lower.endsWith(".lzma") || lower.endsWith(".cab") || lower.endsWith(".7-zip") ||
+    lower.includes(".tar.gz") || lower.includes(".tar.bz2") || lower.includes(".tar.xz") ||
+    lower.includes(".tar.zst") || lower.includes(".tar.lz4") ||
+    lowerMime.includes("x-7z-compressed") || lowerMime.includes("rar") ||
+    lowerMime.includes("x-tar") || lowerMime.includes("x-gzip") ||
+    lowerMime.includes("zstd") || lowerMime.includes("x-bzip2") || lowerMime.includes("x-xz")
+  ) {
+    return "Compressi";
+  }
+
   if (
     lower.endsWith(".pdf") || lower.endsWith(".epub") || lower.endsWith(".mobi") ||
     lower.endsWith(".doc") || lower.endsWith(".docx") || lower.endsWith(".xls") ||
     lower.endsWith(".xlsx") || lower.endsWith(".ppt") || lower.endsWith(".pptx") ||
     lower.endsWith(".txt") || lower.endsWith(".rtf") || lower.endsWith(".odt") ||
-    lower.endsWith(".csv")
+    lower.endsWith(".ods") || lower.endsWith(".odp") || lower.endsWith(".csv") ||
+    lower.endsWith(".tsv") || lower.endsWith(".md") || lower.endsWith(".tex") ||
+    lower.endsWith(".html") || lower.endsWith(".htm") || lower.endsWith(".xhtml") ||
+    lower.endsWith(".c") || lower.endsWith(".h") || lower.endsWith(".cpp") ||
+    lower.endsWith(".hpp") || lower.endsWith(".py") || lower.endsWith(".js") ||
+    lower.endsWith(".json") || lower.endsWith(".xml") || lower.endsWith(".yaml") ||
+    lower.endsWith(".yml") || lower.endsWith(".toml") || lower.endsWith(".log") ||
+    lowerMime.includes("wordprocessingml") || lowerMime.includes("spreadsheetml") ||
+    lowerMime.includes("presentationml") || lowerMime === "application/pdf" ||
+    lowerMime === "text/html" || lowerMime === "application/json" || lowerMime === "text/csv"
   ) {
     return "Documenti";
   }
-  return "Altro";
+
+  if (
+    lowerMime.startsWith("image/") ||
+    lower.endsWith(".iso") || lower.endsWith(".img") || lower.endsWith(".vhd") ||
+    lower.endsWith(".vhdx") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
+    lower.endsWith(".png") || lower.endsWith(".gif") || lower.endsWith(".webp") ||
+    lower.endsWith(".svg") || lower.endsWith(".avif") || lower.endsWith(".bmp") ||
+    lower.endsWith(".ico") || lower.endsWith(".tif") || lower.endsWith(".tiff") ||
+    lower.endsWith(".heic") || lower.endsWith(".heif")
+  ) {
+    return "Immagini_ISO";
+  }
+
+  return null;
 }
 

@@ -84,19 +84,9 @@ class StreamDownloadEngine:
             logger.error(self.error_message)
             return False
 
-        ffmpeg_bin = shutil.which("ffmpeg") or shutil.which("ffmpeg.exe")
-        if not ffmpeg_bin:
-            candidates = [
-                Path(sys.executable).parent / "ffmpeg.exe",
-                Path(sys.executable).parent / "GetlyEngine" / "ffmpeg.exe",
-                Path(sys.executable).parent.parent / "ffmpeg.exe",
-                Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Links" / "ffmpeg.exe",
-                Path(os.environ.get("ProgramFiles", "C:\\Program Files")) / "ffmpeg" / "bin" / "ffmpeg.exe",
-            ]
-            for cand in candidates:
-                if cand.exists():
-                    ffmpeg_bin = str(cand)
-                    break
+        from core.engine.ffmpeg_manager import ensure_ffmpeg
+
+        ffmpeg_bin = ensure_ffmpeg()
 
         is_audio = bool(
             (self.custom_format and "bestaudio" in self.custom_format)

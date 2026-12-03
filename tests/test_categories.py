@@ -140,3 +140,148 @@ async def test_queue_manager_category_auto_routing(tmp_path):
 
     await pool.close()
 
+
+
+def test_detect_category_extended_and_signed_urls():
+    assert detect_category("MegaBasterd_8.61.jar") == CATEGORY_PROGRAMS
+    assert detect_category("app.msix") == CATEGORY_PROGRAMS
+    assert detect_category("payload.tar.zst") == CATEGORY_COMPRESSED
+    assert detect_category("archive.tar.lz4") == CATEGORY_COMPRESSED
+    assert detect_category("lz4_win.lz4") == CATEGORY_COMPRESSED
+    assert detect_category("data.zst") == CATEGORY_COMPRESSED
+    assert detect_category("binomiale.c") == CATEGORY_DOCUMENTS
+    assert detect_category("CorsiAmesci.html") == CATEGORY_DOCUMENTS
+    assert detect_category("Verifica_Iscrizioni_Grest2026.xlsx") == CATEGORY_DOCUMENTS
+    assert detect_category("config.json") == CATEGORY_DOCUMENTS
+    assert detect_category("novpnphone.jpg") == CATEGORY_IMAGES_ISO
+    assert detect_category("photo.heic") == CATEGORY_IMAGES_ISO
+    # Keep MPEG-TS streams in Video rather than Documenti
+    assert detect_category("segment01.ts") == CATEGORY_VIDEO
+
+    # Signed URLs with rscd / response-content-disposition and fragments
+    s3_url = (
+        "https://bucket.s3.amazonaws.com/blob/12345"
+        "?response-content-disposition=attachment%3B%20filename%3D%22photocraft-0.23.1-windows-x64.msi%22"
+        "&X-Amz-Signature=deadbeef"
+    )
+    assert detect_category(s3_url) == CATEGORY_PROGRAMS
+
+    gh_url = (
+        "https://objects.githubusercontent.com/github-production-release-asset/123"
+        "?rscd=attachment%3B%20filename%3DMegaBasterd_8.61.jar"
+    )
+    assert detect_category(gh_url) == CATEGORY_PROGRAMS
+    assert detect_category("https://example.com/get#archive.tar.gz") == CATEGORY_COMPRESSED
+
+    # Container extensions should not be downgraded by generic ZIP/octet-stream MIME headers
+    assert detect_category("MegaBasterd_8.61.jar", mime_type="application/zip") == CATEGORY_PROGRAMS
+    assert detect_category("Verifica.xlsx", mime_type="application/zip") == CATEGORY_DOCUMENTS
+    assert detect_category("https://example.com/download", mime_type="application/x-msi") == CATEGORY_PROGRAMS
+
+
+@pytest.mark.asyncio
+async def test_queue_manager_ignores_generic_altro_and_recategorizes_post_probe(tmp_path: Path):
+    import asyncio
+    import aiohttp.web as web
+    from core.network.models import NetworkAdapter
+    from core.network.session_pool import MultiInterfaceSessionPool
+    from core.scheduler.queue_manager import QueueManager
+    from core.scheduler.state_store import StateStore
+    from core.scheduler.task import DownloadStatus
+
+    payload = b"MSI_TEST_PAYLOAD" * 128
+
+    async def handle_dl(request: web.Request) -> web.Response:
+        return web.Response(
+            body=payload,
+            headers={
+                "Content-Length": str(len(payload)),
+                "Content-Type": "application/x-msi",
+                "Content-Disposition": 'attachment; filename="photocraft-0.23.1-windows-x64.msi"',
+            },
+        )
+
+    app = web.Application()
+    app.router.add_get("/download", handle_dl)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = runner.addresses[0][1]
+
+    store = StateStore(tmp_path / "queue_cat.db")
+    loopback = NetworkAdapter(name="loopback", friendly_name="Loopback", ip="127.0.0.1")
+    pool = MultiInterfaceSessionPool(adapters=[loopback])
+    await pool.initialize()
+
+    try:
+        qm = QueueManager(
+            session_pool=pool,
+            state_store=store,
+            default_download_dir=tmp_path,
+        )
+
+        # 1. Generic "Altro" from browser extension must be ignored so .jar classifies as Programmi
+        t1 = await qm.add_url(
+            "https://example.com/dl?id=99",
+            filename="MegaBasterd_8.61.jar",
+            category="Altro",
+            start_paused=True,
+        )
+        assert t1.category == CATEGORY_PROGRAMS
+        assert Path(t1.destination_dir) == tmp_path / CATEGORY_PROGRAMS
+
+        # Re-adding an existing URL refreshes created_at so it bubbles back to the top
+        t1.created_at -= 120.0
+        store.save_task(t1)
+        old_created = t1.created_at
+        t1_readded = await qm.add_url(
+            "https://example.com/dl?id=99",
+            filename="MegaBasterd_8.61.jar",
+            category="Altro",
+            start_paused=True,
+        )
+        assert t1_readded.task_id == t1.task_id
+        assert t1_readded.created_at > old_created
+
+        # 2. Extensionless URL defaults to Altro before probe, then re-routes post-probe into Programmi
+        t2 = await qm.add_url(
+            f"http://127.0.0.1:{port}/download?id=1",
+            category="Altro",
+            start_paused=True,
+        )
+        assert t2.category == CATEGORY_OTHER
+        assert Path(t2.destination_dir) == tmp_path / CATEGORY_OTHER
+
+        t2.status = DownloadStatus.PENDING
+        await qm._task_queue.put(t2)
+        await qm._task_queue.get()
+        await qm._run_task_guarded(t2)
+
+        assert t2.status == DownloadStatus.COMPLETED
+        assert t2.filename == "photocraft-0.23.1-windows-x64.msi"
+        assert t2.category == CATEGORY_PROGRAMS
+        assert Path(t2.destination_dir) == tmp_path / CATEGORY_PROGRAMS
+        assert (tmp_path / CATEGORY_PROGRAMS / "photocraft-0.23.1-windows-x64.msi").exists()
+
+        # 3. Custom destination folder must NEVER be overridden by post-probe category refinement
+        custom_dir = tmp_path / "CustomFolder"
+        custom_dir.mkdir()
+        t3 = await qm.add_url(
+            f"http://127.0.0.1:{port}/download?id=2",
+            category="Altro",
+            destination_dir=str(custom_dir),
+            start_paused=True,
+        )
+        t3.status = DownloadStatus.PENDING
+        await qm._task_queue.put(t3)
+        await qm._task_queue.get()
+        await qm._run_task_guarded(t3)
+
+        assert t3.status == DownloadStatus.COMPLETED
+        assert Path(t3.destination_dir) == custom_dir
+        assert t3.category == CATEGORY_PROGRAMS
+        assert (custom_dir / "photocraft-0.23.1-windows-x64.msi").exists()
+    finally:
+        await pool.close()
+        await runner.cleanup()

@@ -348,3 +348,107 @@ async def test_ipc_pipe_site_grab(tmp_path: Path):
         writer.close()
         await writer.wait_closed()
 
+
+@pytest.mark.asyncio
+async def test_rpc_torrent_resolve_metadata_and_add_selected_files(tmp_path: Path):
+    import libtorrent as lt
+
+    torrent_path = tmp_path / "rpc_selective.torrent"
+    fs = lt.file_storage()
+    fs.add_file("Repack/setup.exe", 65536)
+    fs.add_file("Repack/fg-optional-french.bin", 32768)
+    ct = lt.create_torrent(fs, piece_size=16384)
+    for i in range(ct.num_pieces()):
+        ct.set_hash(i, b"12345678901234567890")
+    torrent_path.write_bytes(lt.bencode(ct.generate()))
+
+    async with ipc_server_context(tmp_path) as env:
+        pipe_name = env["pipe_name"]
+        qm = env["qm"]
+        reader, writer = await connect_pipe_client(pipe_name, timeout=5.0)
+
+        async def call_rpc(method: str, params: dict, req_id: str):
+            payload = {"id": req_id, "method": method, "params": params}
+            writer.write((json.dumps(payload) + "\n").encode("utf-8"))
+            await writer.drain()
+            line = await asyncio.wait_for(reader.readline(), timeout=5.0)
+            return json.loads(line.decode("utf-8").strip())
+
+        # 1. Resolve metadata via RPC
+        meta_resp = await call_rpc("torrent.resolve_metadata", {"url": str(torrent_path), "timeout": 10.0}, "meta-1")
+        assert meta_resp["error"] is None
+        meta = meta_resp["result"]
+        assert meta["has_metadata"] is True
+        assert meta["num_files"] == 2
+        assert len(meta["files"]) == 2
+        by_name = {f["name"]: f for f in meta["files"]}
+        assert "setup.exe" in by_name
+        assert by_name["setup.exe"]["size"] == 65536
+        assert "fg-optional-french.bin" in by_name
+        setup_idx = by_name["setup.exe"]["index"]
+
+        # 2. Add task with selected_files=[setup_idx] via RPC
+        add_resp = await call_rpc(
+            "task.add",
+            {
+                "url": str(torrent_path),
+                "category": "Torrents",
+                "filename": meta["name"],
+                "start_paused": True,
+                "selected_files": [setup_idx],
+                "info_hash": meta["info_hash"],
+                "total_size": 65536,
+            },
+            "add-sel-1",
+        )
+        assert add_resp["error"] is None
+        tid = add_resp["result"]["task_id"]
+        saved_task = qm.get_task(tid)
+        assert saved_task is not None
+        assert saved_task.selected_files == [setup_idx]
+        assert saved_task.info_hash == meta["info_hash"]
+        assert saved_task.total_size == 65536
+
+        writer.close()
+        await writer.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_rpc_tasks_add_batch_76_items(tmp_path: Path):
+    async with ipc_server_context(tmp_path) as env:
+        pipe_name = env["pipe_name"]
+        store: StateStore = env["store"]
+        reader, writer = await connect_pipe_client(pipe_name=pipe_name, timeout=5.0)
+
+        items = [
+            {
+                "url": f"https://fuckingfast.co/id{i:02d}#Game_--_fitgirl-repacks.site_--_.part{i:02d}.rar",
+                "category": "Compressi",
+                "dest_dir": str(tmp_path / "Compressi"),
+                "filename": f"Game_--_fitgirl-repacks.site_--_.part{i:02d}.rar",
+                "start_paused": True,
+            }
+            for i in range(1, 77)
+        ]
+
+        t0 = time.perf_counter()
+        payload = {"id": "batch-76", "method": "tasks.add_batch", "params": {"items": items}}
+        writer.write((json.dumps(payload) + "\n").encode("utf-8"))
+        await writer.drain()
+        line = await asyncio.wait_for(reader.readline(), timeout=5.0)
+        elapsed = time.perf_counter() - t0
+
+        resp = json.loads(line.decode("utf-8").strip())
+        assert resp["error"] is None
+        result = resp["result"]
+        assert len(result) == 76
+        assert elapsed < 1.5, f"tasks.add_batch took too long: {elapsed:.2f}s"
+
+        db_tasks = store.get_all_tasks()
+        assert len(db_tasks) == 76
+
+        writer.close()
+        await writer.wait_closed()
+
+
+

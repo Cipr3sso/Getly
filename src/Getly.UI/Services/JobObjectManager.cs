@@ -10,7 +10,7 @@ namespace Getly.UI.Services;
 /// Configures JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE so that any assigned child process
 /// (e.g. the Python headless engine) is automatically terminated by Windows if the UI crashes or closes.
 /// </summary>
-public sealed class JobObjectManager : IDisposable
+public sealed partial class JobObjectManager : IDisposable
 {
     private IntPtr _jobHandle;
     private bool _disposed;
@@ -33,7 +33,7 @@ public sealed class JobObjectManager : IDisposable
             }
         };
 
-        int length = Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION));
+        int length = Marshal.SizeOf<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>();
         IntPtr extendedInfoPtr = Marshal.AllocHGlobal(length);
         try
         {
