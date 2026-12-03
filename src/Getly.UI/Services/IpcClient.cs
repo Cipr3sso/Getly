@@ -5,6 +5,7 @@ using System.IO;
 using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Getly.UI.Models;
@@ -16,7 +17,7 @@ namespace Getly.UI.Services;
 /// Provides Line-Delimited JSON (NDJSON) streaming, RPC request-response correlation,
 /// and live 10 Hz telemetry dispatch.
 /// </summary>
-public sealed class IpcClient : IAsyncDisposable, IDisposable
+public sealed partial class IpcClient : IAsyncDisposable, IDisposable
 {
     private readonly string _pipeName;
     private NamedPipeClientStream? _pipeStream;
@@ -27,6 +28,7 @@ public sealed class IpcClient : IAsyncDisposable, IDisposable
     private long _requestIdCounter;
 
     private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonElement>> _pendingRequests = new();
+    private readonly SemaphoreSlim _writeLock = new(1, 1);
 
     public bool IsConnected => _pipeStream is { IsConnected: true };
 
@@ -155,7 +157,7 @@ public sealed class IpcClient : IAsyncDisposable, IDisposable
                 string eventName = eventProp.GetString() ?? "";
                 if (eventName == "tick")
                 {
-                    var tick = JsonSerializer.Deserialize<TelemetryTickDto>(root.GetRawText());
+                    var tick = JsonSerializer.Deserialize(root.GetRawText(), AppJsonContext.Default.TelemetryTickDto);
                     if (tick is not null)
                     {
                         OnTelemetryReceived?.Invoke(tick);
@@ -195,7 +197,7 @@ public sealed class IpcClient : IAsyncDisposable, IDisposable
     /// <summary>
     /// Sends an RPC request over the pipe and awaits the correlated response.
     /// </summary>
-    public async Task<JsonElement> InvokeAsync(string method, object? parameters = null, int timeoutMs = 8000, CancellationToken cancellationToken = default)
+    public async Task<JsonElement> InvokeAsync(string method, JsonObject? parameters = null, int timeoutMs = 8000, CancellationToken cancellationToken = default)
     {
         if (_writer is null || !IsConnected)
         {
@@ -206,23 +208,30 @@ public sealed class IpcClient : IAsyncDisposable, IDisposable
         var tcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pendingRequests[reqId] = tcs;
 
-        var requestObj = new
+        var requestObj = new JsonObject
         {
-            id = reqId,
-            method,
-            @params = parameters ?? new { }
+            ["id"] = reqId,
+            ["method"] = method,
+            ["params"] = parameters ?? new JsonObject()
         };
 
-        string jsonPayload = JsonSerializer.Serialize(requestObj);
+        string jsonPayload = requestObj.ToJsonString();
 
         using var timeoutCts = new CancellationTokenSource(timeoutMs);
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
 
         try
         {
-            await _writer.WriteLineAsync(jsonPayload.AsMemory(), linkedCts.Token);
-            await _writer.FlushAsync(linkedCts.Token);
-            return await tcs.Task.WaitAsync(linkedCts.Token);
+            await _writeLock.WaitAsync(linkedCts.Token).ConfigureAwait(false);
+            try
+            {
+                await _writer.WriteLineAsync(jsonPayload.AsMemory(), linkedCts.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                try { _writeLock.Release(); } catch (ObjectDisposedException) { }
+            }
+            return await tcs.Task.WaitAsync(linkedCts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested)
         {
@@ -252,14 +261,14 @@ public sealed class IpcClient : IAsyncDisposable, IDisposable
     public async Task<List<TaskItemDto>> GetTasksAsync(CancellationToken cancellationToken = default)
     {
         var result = await InvokeAsync("tasks.list", null, cancellationToken: cancellationToken);
-        return JsonSerializer.Deserialize<List<TaskItemDto>>(result.GetRawText()) ?? [];
+        return JsonSerializer.Deserialize(result.GetRawText(), AppJsonContext.Default.ListTaskItemDto) ?? [];
     }
 
     public async Task<TaskItemDto?> GetTaskAsync(string taskId, CancellationToken cancellationToken = default)
     {
-        var result = await InvokeAsync("task.get", new { task_id = taskId }, cancellationToken: cancellationToken);
+        var result = await InvokeAsync("task.get", new JsonObject { ["task_id"] = taskId }, cancellationToken: cancellationToken);
         if (result.ValueKind == JsonValueKind.Null) return null;
-        return JsonSerializer.Deserialize<TaskItemDto>(result.GetRawText());
+        return JsonSerializer.Deserialize(result.GetRawText(), AppJsonContext.Default.TaskItemDto);
     }
 
     public async Task<TaskItemDto> AddTaskAsync(
@@ -269,67 +278,117 @@ public sealed class IpcClient : IAsyncDisposable, IDisposable
         string? filename = null,
         bool startPaused = false,
         int priority = 4,
+        List<int>? selectedFiles = null,
+        string? infoHash = null,
+        long totalSize = 0,
         CancellationToken cancellationToken = default)
     {
-        var result = await InvokeAsync("task.add", new
+        JsonArray? selectedFilesArray = null;
+        if (selectedFiles is not null)
         {
-            url,
-            category,
-            dest_dir = destDir,
-            filename,
-            start_paused = startPaused,
-            priority
-        }, cancellationToken: cancellationToken);
+            selectedFilesArray = new JsonArray();
+            foreach (int idx in selectedFiles)
+            {
+                selectedFilesArray.Add((JsonNode?)JsonValue.Create(idx));
+            }
+        }
 
-        return JsonSerializer.Deserialize<TaskItemDto>(result.GetRawText())
+        var parameters = new JsonObject
+        {
+            ["url"] = url,
+            ["category"] = category,
+            ["dest_dir"] = destDir,
+            ["filename"] = filename,
+            ["start_paused"] = startPaused,
+            ["priority"] = priority,
+            ["selected_files"] = selectedFilesArray,
+            ["info_hash"] = infoHash,
+            ["total_size"] = totalSize
+        };
+
+        var result = await InvokeAsync("task.add", parameters, cancellationToken: cancellationToken);
+
+        return JsonSerializer.Deserialize(result.GetRawText(), AppJsonContext.Default.TaskItemDto)
             ?? throw new InvalidOperationException("Risposta non valida da task.add");
+    }
+
+    public async Task<List<TaskItemDto>> AddTasksBatchAsync(
+        IReadOnlyList<BatchTaskRequest> items,
+        int timeoutMs = 30000,
+        CancellationToken cancellationToken = default)
+    {
+        if (items.Count == 0)
+            return [];
+
+        var jsonItems = new JsonArray();
+        foreach (var item in items)
+        {
+            jsonItems.Add((JsonNode?)new JsonObject
+            {
+                ["url"] = item.Url,
+                ["category"] = item.Category,
+                ["dest_dir"] = item.DestDir,
+                ["filename"] = item.Filename,
+                ["start_paused"] = item.StartPaused,
+                ["priority"] = item.Priority,
+                ["total_size"] = item.TotalSize
+            });
+        }
+
+        var result = await InvokeAsync(
+            "tasks.add_batch",
+            new JsonObject { ["items"] = jsonItems },
+            timeoutMs: timeoutMs,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        return JsonSerializer.Deserialize(result.GetRawText(), AppJsonContext.Default.ListTaskItemDto) ?? [];
     }
 
     public async Task PauseTaskAsync(string taskId, CancellationToken cancellationToken = default)
     {
-        await InvokeAsync("task.pause", new { task_id = taskId }, cancellationToken: cancellationToken);
+        await InvokeAsync("task.pause", new JsonObject { ["task_id"] = taskId }, cancellationToken: cancellationToken);
     }
 
     public async Task ResumeTaskAsync(string taskId, CancellationToken cancellationToken = default)
     {
-        await InvokeAsync("task.resume", new { task_id = taskId }, cancellationToken: cancellationToken);
+        await InvokeAsync("task.resume", new JsonObject { ["task_id"] = taskId }, cancellationToken: cancellationToken);
     }
 
     public async Task DownloadNowAsync(string taskId, bool pauseOthers = true, CancellationToken cancellationToken = default)
     {
-        await InvokeAsync("task.download_now", new { task_id = taskId, pause_others = pauseOthers }, cancellationToken: cancellationToken);
+        await InvokeAsync("task.download_now", new JsonObject { ["task_id"] = taskId, ["pause_others"] = pauseOthers }, cancellationToken: cancellationToken);
     }
 
     public async Task DeleteTaskAsync(string taskId, bool deleteFiles = false, bool permanent = false, CancellationToken cancellationToken = default)
     {
-        await InvokeAsync("task.delete", new { task_id = taskId, delete_files = deleteFiles, permanent = permanent }, cancellationToken: cancellationToken);
+        await InvokeAsync("task.delete", new JsonObject { ["task_id"] = taskId, ["delete_files"] = deleteFiles, ["permanent"] = permanent }, cancellationToken: cancellationToken);
     }
 
     public async Task RestoreTaskAsync(string taskId, CancellationToken cancellationToken = default)
     {
-        await InvokeAsync("task.restore", new { task_id = taskId }, cancellationToken: cancellationToken);
+        await InvokeAsync("task.restore", new JsonObject { ["task_id"] = taskId }, cancellationToken: cancellationToken);
     }
 
     public async Task ClearDeletedTasksAsync(bool deleteFiles = false, CancellationToken cancellationToken = default)
     {
-        await InvokeAsync("task.clear_deleted", new { delete_files = deleteFiles }, cancellationToken: cancellationToken);
+        await InvokeAsync("task.clear_deleted", new JsonObject { ["delete_files"] = deleteFiles }, cancellationToken: cancellationToken);
     }
 
     public async Task<SystemHealthReportDto?> HealthCheckAsync(CancellationToken cancellationToken = default)
     {
         var result = await InvokeAsync("system.health_check", null, cancellationToken: cancellationToken);
         if (result.ValueKind == JsonValueKind.Null) return null;
-        return JsonSerializer.Deserialize<SystemHealthReportDto>(result.GetRawText());
+        return JsonSerializer.Deserialize(result.GetRawText(), AppJsonContext.Default.SystemHealthReportDto);
     }
 
     public async Task UpdateTaskUrlAsync(string taskId, string newUrl, bool restart = true, CancellationToken cancellationToken = default)
     {
-        await InvokeAsync("task.update_url", new { task_id = taskId, new_url = newUrl, restart }, cancellationToken: cancellationToken);
+        await InvokeAsync("task.update_url", new JsonObject { ["task_id"] = taskId, ["new_url"] = newUrl, ["restart"] = restart }, cancellationToken: cancellationToken);
     }
 
     public async Task SetSpeedLimitAsync(long bytesPerSec, CancellationToken cancellationToken = default)
     {
-        await InvokeAsync("system.set_speed_limit", new { limit_bps = bytesPerSec }, cancellationToken: cancellationToken);
+        await InvokeAsync("system.set_speed_limit", new JsonObject { ["limit_bps"] = bytesPerSec }, cancellationToken: cancellationToken);
     }
 
     public async Task SetSettingsAsync(
@@ -340,47 +399,54 @@ public sealed class IpcClient : IAsyncDisposable, IDisposable
         int? maxConcurrentConnections = null,
         CancellationToken cancellationToken = default)
     {
-        await InvokeAsync("system.set_settings", new
+        await InvokeAsync("system.set_settings", new JsonObject
         {
-            require_confirmation = requireConfirmation,
-            confirmation_threshold_mb = confirmationThresholdMb,
-            auto_categorize = autoCategorize,
-            default_download_dir = defaultDownloadDir,
-            max_concurrent_connections = maxConcurrentConnections
+            ["require_confirmation"] = requireConfirmation,
+            ["confirmation_threshold_mb"] = confirmationThresholdMb,
+            ["auto_categorize"] = autoCategorize,
+            ["default_download_dir"] = defaultDownloadDir,
+            ["max_concurrent_connections"] = maxConcurrentConnections
         }, cancellationToken: cancellationToken);
     }
 
     public async Task<SystemStatsDto> GetStatsAsync(CancellationToken cancellationToken = default)
     {
         var result = await InvokeAsync("system.get_stats", null, cancellationToken: cancellationToken);
-        return JsonSerializer.Deserialize<SystemStatsDto>(result.GetRawText()) ?? new();
+        return JsonSerializer.Deserialize(result.GetRawText(), AppJsonContext.Default.SystemStatsDto) ?? new();
     }
 
     public async Task<List<TorrentFileDto>> GetTorrentFilesAsync(string taskId, CancellationToken cancellationToken = default)
     {
-        var result = await InvokeAsync("torrent.get_files", new { task_id = taskId }, cancellationToken: cancellationToken);
-        return JsonSerializer.Deserialize<List<TorrentFileDto>>(result.GetRawText()) ?? [];
+        var result = await InvokeAsync("torrent.get_files", new JsonObject { ["task_id"] = taskId }, cancellationToken: cancellationToken);
+        return JsonSerializer.Deserialize(result.GetRawText(), AppJsonContext.Default.ListTorrentFileDto) ?? [];
     }
 
     public async Task SetTorrentPriorityAsync(string taskId, int fileIndex, int priority, CancellationToken cancellationToken = default)
     {
-        await InvokeAsync("torrent.set_priority", new { task_id = taskId, file_index = fileIndex, priority }, cancellationToken: cancellationToken);
+        await InvokeAsync("torrent.set_priority", new JsonObject { ["task_id"] = taskId, ["file_index"] = fileIndex, ["priority"] = priority }, cancellationToken: cancellationToken);
+    }
+
+    public async Task<TorrentMetadataDto> ResolveTorrentMetadataAsync(string source, double timeoutSec = 25.0, CancellationToken cancellationToken = default)
+    {
+        int timeoutMs = (int)((timeoutSec + 10.0) * 1000);
+        var result = await InvokeAsync("torrent.resolve_metadata", new JsonObject { ["url"] = source, ["timeout"] = timeoutSec }, timeoutMs: timeoutMs, cancellationToken: cancellationToken);
+        return JsonSerializer.Deserialize(result.GetRawText(), AppJsonContext.Default.TorrentMetadataDto) ?? new();
     }
 
     public async Task ToggleAdapterAsync(string adapterName, bool enabled, CancellationToken cancellationToken = default)
     {
-        await InvokeAsync("system.toggle_adapter", new { adapter_name = adapterName, enabled }, cancellationToken: cancellationToken);
+        await InvokeAsync("system.toggle_adapter", new JsonObject { ["adapter_name"] = adapterName, ["enabled"] = enabled }, cancellationToken: cancellationToken);
     }
 
     public async Task RefreshNetworkAsync(CancellationToken cancellationToken = default)
     {
-        await InvokeAsync("system.refresh_network", new { }, cancellationToken: cancellationToken);
+        await InvokeAsync("system.refresh_network", new JsonObject(), cancellationToken: cancellationToken);
     }
 
     public async Task<SiteGrabResultDto> GrabSiteAsync(string url, int depth = 1, int maxPages = 40, int timeoutMs = 60000, CancellationToken cancellationToken = default)
     {
-        var result = await InvokeAsync("site.grab", new { url, depth, max_pages = maxPages }, timeoutMs: timeoutMs, cancellationToken: cancellationToken);
-        return JsonSerializer.Deserialize<SiteGrabResultDto>(result.GetRawText()) ?? new();
+        var result = await InvokeAsync("site.grab", new JsonObject { ["url"] = url, ["depth"] = depth, ["max_pages"] = maxPages }, timeoutMs: timeoutMs, cancellationToken: cancellationToken);
+        return JsonSerializer.Deserialize(result.GetRawText(), AppJsonContext.Default.SiteGrabResultDto) ?? new();
     }
 
     #endregion
@@ -405,6 +471,7 @@ public sealed class IpcClient : IAsyncDisposable, IDisposable
         }
 
         try { _cts?.Dispose(); } catch { }
+        try { _writeLock.Dispose(); } catch { }
         _cts = null;
     }
 
@@ -418,6 +485,7 @@ public sealed class IpcClient : IAsyncDisposable, IDisposable
         try { _writer?.Dispose(); } catch { }
         try { _reader?.Dispose(); } catch { }
         try { _cts?.Dispose(); } catch { }
+        try { _writeLock.Dispose(); } catch { }
         _cts = null;
     }
 }

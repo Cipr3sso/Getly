@@ -3,6 +3,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Getly.UI.ViewModels;
 using Microsoft.UI.Windowing;
@@ -20,6 +21,12 @@ public sealed partial class FloatingDownloadWindow : Window
     private TaskItemViewModel? _currentTask;
     private DispatcherTimer? _autoCloseTimer;
     private bool _isExpanded;
+
+    private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+    private const int DWMWCP_ROUND = 2;
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
     public ObservableCollection<TaskItemViewModel> ActiveTasks { get; } = new();
     public ObservableCollection<TaskItemViewModel> MonitoredTasks => ActiveTasks;
@@ -43,6 +50,15 @@ public sealed partial class FloatingDownloadWindow : Window
             presenter.SetBorderAndTitleBar(false, false);
         }
 
+        // Enforce native Windows 11 DWM rounded corners so there is only a single crisp border
+        try
+        {
+            var hwnd = WindowNative.GetWindowHandle(this);
+            int pref = DWMWCP_ROUND;
+            _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int));
+        }
+        catch { }
+
         // 3. Extends content into titlebar & enable dragging on header
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(DragRegion);
@@ -63,6 +79,12 @@ public sealed partial class FloatingDownloadWindow : Window
     public void SetTheme(ElementTheme theme)
     {
         RootGrid.RequestedTheme = theme;
+    }
+
+    public void RefreshTheme(ElementTheme targetTheme)
+    {
+        RootGrid.RequestedTheme = targetTheme == ElementTheme.Dark ? ElementTheme.Light : ElementTheme.Dark;
+        RootGrid.RequestedTheme = targetTheme;
     }
 
     private void PositionWindow()
@@ -315,10 +337,13 @@ public sealed partial class FloatingDownloadWindow : Window
         FileStatusIcon.Glyph = _currentTask.StatusIconGlyph;
         try
         {
-            var brush = new Microsoft.UI.Xaml.Media.SolidColorBrush(ParseColor(_currentTask.StatusColor));
+            var color = ParseColor(_currentTask.StatusColor);
+            var brush = new Microsoft.UI.Xaml.Media.SolidColorBrush(color);
             FileStatusIcon.Foreground = brush;
             StatusBadgeTextBlock.Foreground = brush;
             TaskProgressBar.Foreground = brush;
+            FileStatusBadge.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(32, color.R, color.G, color.B));
+            FileStatusBadge.BorderBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(72, color.R, color.G, color.B));
         }
         catch { }
     }
@@ -377,18 +402,33 @@ public sealed partial class FloatingDownloadWindow : Window
         if (_currentTask is null) return;
         if (_currentTask.IsCloudflareError)
         {
-            try
-            {
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = _currentTask.Url,
-                    UseShellExecute = true
-                });
-            }
-            catch { }
+            TryOpenHttpUrl(_currentTask.Url);
             return;
         }
         _viewModel.OpenContainingFolderCommand.Execute(_currentTask);
+    }
+
+    private static bool TryOpenHttpUrl(string? url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            return false;
+        }
+
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = uri.AbsoluteUri,
+                UseShellExecute = true
+            });
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private void StartNowButton_Click(object sender, RoutedEventArgs e)

@@ -9,9 +9,12 @@ from dataclasses import dataclass, field
 import logging
 import os
 from pathlib import Path
+import shutil
+import socket
 import tempfile
 import time
 from typing import Any, Callable, Dict, List, Optional, Set
+import aiohttp
 
 try:
     import libtorrent as lt
@@ -79,34 +82,43 @@ class TorrentSessionManager:
         self.interface_ips = list(interface_ips) if interface_ips else []
         self.vpn_shield = vpn_shield
         self._session: Optional[lt.session] = None
+        self._applied_listen_interfaces: Optional[str] = None
+        self._applied_outgoing_interfaces: Optional[str] = None
         self._init_session()
 
     @classmethod
     def get_instance(
         cls,
         interface_ips: Optional[Any] = None,
-        vpn_shield: bool = True,
+        vpn_shield: Optional[bool] = None,
         session_pool: Optional[Any] = None,
     ) -> "TorrentSessionManager":
         if interface_ips is not None and not isinstance(interface_ips, (list, tuple, set)):
             session_pool = interface_ips
             interface_ips = None
 
+        resolved_ips: Optional[List[str]] = list(interface_ips) if interface_ips is not None else None
+        resolved_vpn_shield: Optional[bool] = vpn_shield
+
         if session_pool is not None:
             if hasattr(session_pool, "active_adapters"):
-                interface_ips = [a.ip for a in session_pool.active_adapters if a.ip]
+                resolved_ips = [a.ip for a in session_pool.active_adapters if a.ip]
             elif hasattr(session_pool, "all_adapters"):
-                interface_ips = [a.ip for a in session_pool.all_adapters if a.ip]
-            if hasattr(session_pool, "vpn_shield_enabled"):
-                vpn_shield = session_pool.vpn_shield_enabled
+                resolved_ips = [a.ip for a in session_pool.all_adapters if a.ip]
+            if resolved_vpn_shield is None and hasattr(session_pool, "vpn_shield_enabled"):
+                resolved_vpn_shield = bool(session_pool.vpn_shield_enabled)
 
         if cls._instance is None:
-            cls._instance = cls(interface_ips=interface_ips, vpn_shield=vpn_shield)
+            effective_vpn = True if resolved_vpn_shield is None else bool(resolved_vpn_shield)
+            cls._instance = cls(interface_ips=resolved_ips, vpn_shield=effective_vpn)
         else:
-            cls._instance.vpn_shield = vpn_shield
-            if interface_ips:
-                cls._instance.interface_ips = list(interface_ips)
-            cls._instance._apply_interface_settings()
+            target_vpn = cls._instance.vpn_shield if resolved_vpn_shield is None else bool(resolved_vpn_shield)
+            target_ips = cls._instance.interface_ips if resolved_ips is None else resolved_ips
+
+            if target_vpn != cls._instance.vpn_shield or target_ips != cls._instance.interface_ips:
+                cls._instance.vpn_shield = target_vpn
+                cls._instance.interface_ips = list(target_ips)
+                cls._instance._apply_interface_settings()
         return cls._instance
 
     def _get_active_vpn_ips(self) -> List[str]:
@@ -126,6 +138,34 @@ class TorrentSessionManager:
         if isinstance(self.interface_ips, (list, tuple, set)):
             return [ip for ip in self.interface_ips if isinstance(ip, str) and ip.startswith("10.5.0.")]
         return []
+
+    @staticmethod
+    def _build_listen_interfaces() -> str:
+        """Includes IPv6 listener only when active global IPv6 connectivity is present."""
+        if InterfaceDetector.has_active_ipv6():
+            return "0.0.0.0:6881,[::]:6881"
+        return "0.0.0.0:6881"
+
+    def _resolve_interface_binding(self) -> tuple[str, str, bool]:
+        """Computes (listen_interfaces, outgoing_interfaces, is_strict_vpn) from current state."""
+        vpn_ips = self._get_active_vpn_ips()
+        if self.vpn_shield and vpn_ips:
+            vpn_target = vpn_ips[0]
+            return f"{vpn_target}:6881", vpn_target, True
+
+        listen_ifs = self._build_listen_interfaces()
+        valid_ips = [ip for ip in self.interface_ips if ip and ip != "127.0.0.1"]
+        outgoing_ifs = ",".join(valid_ips) if valid_ips else ""
+        return listen_ifs, outgoing_ifs, False
+
+    def _add_dht_routers(self) -> None:
+        if not self._session:
+            return
+        for host, port in self.DHT_ROUTERS:
+            try:
+                self._session.add_dht_node((host, port))
+            except Exception as exc:
+                logger.debug("Could not add DHT node %s:%s: %s", host, port, exc)
 
     def _init_session(self) -> None:
         bootstrap_nodes_str = ",".join(f"{h}:{p}" for h, p in self.DHT_ROUTERS)
@@ -147,24 +187,26 @@ class TorrentSessionManager:
                 | lt.alert.category_t.storage_notification
                 | lt.alert.category_t.dht_notification
             ),
-            "active_downloads": 20,
-            "active_seeds": 10,
-            "active_limit": 30,
+            # Bounded connection & UDP socket concurrency to prevent Win32 Tcpip 4266 ephemeral port exhaustion
+            "connections_limit": 100,
+            "max_peerlist_size": 1000,
+            "max_paused_peerlist_size": 300,
+            "active_downloads": 6,
+            "active_seeds": 4,
+            "active_limit": 12,
+            "connection_speed": 15,
+            "half_open_limit": 20,
+            "active_dht_limit": 40,
+            "active_tracker_limit": 200,
+            "dht_max_fail_count": 10,
         }
 
-        # 1. Strict VPN Interface Binding
-        vpn_ips = self._get_active_vpn_ips()
-        if self.vpn_shield and vpn_ips:
-            vpn_target = vpn_ips[0]
-            settings["listen_interfaces"] = f"{vpn_target}:6881"
-            settings["outgoing_interfaces"] = vpn_target
-            logger.info("TorrentSessionManager: Strict VPN Kill-Switch ACTIVE on %s:6881", vpn_target)
-        else:
-            settings["listen_interfaces"] = "0.0.0.0:6881,[::]:6881"
-            if self.interface_ips:
-                valid_ips = [ip for ip in self.interface_ips if ip and ip != "127.0.0.1"]
-                if valid_ips:
-                    settings["outgoing_interfaces"] = ",".join(valid_ips)
+        listen_ifs, outgoing_ifs, is_strict_vpn = self._resolve_interface_binding()
+        settings["listen_interfaces"] = listen_ifs
+        if outgoing_ifs:
+            settings["outgoing_interfaces"] = outgoing_ifs
+        if is_strict_vpn:
+            logger.info("TorrentSessionManager: Strict VPN Kill-Switch ACTIVE on %s", listen_ifs)
 
         try:
             from config.settings import settings as app_settings
@@ -174,24 +216,28 @@ class TorrentSessionManager:
             pass
 
         self._session = lt.session(settings)
+        self._applied_listen_interfaces = listen_ifs
+        self._applied_outgoing_interfaces = outgoing_ifs
 
         # Bootstrap popular public DHT routers
-        for host, port in self.DHT_ROUTERS:
-            try:
-                self._session.add_dht_node((host, port))
-            except Exception as exc:
-                logger.debug("Could not add DHT node %s:%s: %s", host, port, exc)
+        self._add_dht_routers()
 
         logger.info(
             "TorrentSessionManager initialized. DHT running: %s. Anonymous: False. VPN Shield: %s",
             self._session.is_dht_running(),
-            bool(self.vpn_shield and vpn_ips),
+            is_strict_vpn,
         )
 
     def _apply_interface_settings(self) -> None:
         if not self._session:
             return
-        vpn_ips = self._get_active_vpn_ips()
+        listen_ifs, outgoing_ifs, is_strict_vpn = self._resolve_interface_binding()
+        if (
+            listen_ifs == self._applied_listen_interfaces
+            and outgoing_ifs == self._applied_outgoing_interfaces
+        ):
+            return
+
         bootstrap_nodes_str = ",".join(f"{h}:{p}" for h, p in self.DHT_ROUTERS)
         base_settings = {
             "enable_dht": True,
@@ -200,29 +246,22 @@ class TorrentSessionManager:
             "enable_upnp": False,
             "enable_natpmp": False,
             "dht_bootstrap_nodes": bootstrap_nodes_str,
+            "listen_interfaces": listen_ifs,
+            "outgoing_interfaces": outgoing_ifs,
         }
-        if self.vpn_shield and vpn_ips:
-            vpn_target = vpn_ips[0]
-            base_settings["listen_interfaces"] = f"{vpn_target}:6881"
-            base_settings["outgoing_interfaces"] = vpn_target
-            self._session.apply_settings(base_settings)
-            logger.info("Updated libtorrent to strict VPN binding on %s:6881", vpn_target)
-        elif self.interface_ips:
-            valid_ips = [ip for ip in self.interface_ips if ip and ip != "127.0.0.1"]
-            if valid_ips:
-                base_settings["listen_interfaces"] = "0.0.0.0:6881,[::]:6881"
-                base_settings["outgoing_interfaces"] = ",".join(valid_ips)
-                self._session.apply_settings(base_settings)
-                logger.info("Updated libtorrent outgoing interfaces to: %s", valid_ips)
-        else:
-            self._session.apply_settings(base_settings)
+        self._session.apply_settings(base_settings)
+        self._applied_listen_interfaces = listen_ifs
+        self._applied_outgoing_interfaces = outgoing_ifs
 
-        # Re-announce to DHT bootstrap routers
-        for host, port in self.DHT_ROUTERS:
-            try:
-                self._session.add_dht_node((host, port))
-            except Exception as exc:
-                logger.debug("Could not re-add DHT node %s:%s: %s", host, port, exc)
+        if is_strict_vpn:
+            logger.info("Updated libtorrent to strict VPN binding on %s", listen_ifs)
+        elif outgoing_ifs:
+            logger.info("Updated libtorrent outgoing interfaces to: %s (listen: %s)", outgoing_ifs, listen_ifs)
+        else:
+            logger.info("Updated libtorrent listen interfaces to: %s", listen_ifs)
+
+        # Re-announce to DHT bootstrap routers only when interface binding changed
+        self._add_dht_routers()
 
     def set_download_rate_limit(self, limit_bps: int) -> None:
         """Applies download rate limit to libtorrent session (0 = unlimited)."""
@@ -260,6 +299,44 @@ class TorrentSessionManager:
         except Exception as exc:
             logger.debug("Error removing torrent handle: %s", exc)
 
+    @staticmethod
+    def _extract_metadata_from_ti(ti: Any, info_hash: Optional[str] = None) -> TorrentMetadata:
+        """Builds a TorrentMetadata object from a libtorrent torrent_info instance."""
+        files = []
+        fs = ti.files()
+        for i in range(ti.num_files()):
+            if hasattr(fs, "file_flags") and (fs.file_flags(i) & getattr(lt.file_storage, "flag_pad_file", 0)):
+                continue
+            files.append(
+                TorrentFileInfo(
+                    index=i,
+                    path=fs.file_path(i),
+                    size=fs.file_size(i),
+                    selected=True,
+                )
+            )
+        trackers = [t.url for t in ti.trackers()]
+        return TorrentMetadata(
+            name=ti.name(),
+            info_hash=info_hash or str(ti.info_hash()),
+            total_size=ti.total_size(),
+            files=files,
+            trackers=trackers,
+            has_metadata=True,
+        )
+
+    @staticmethod
+    async def _fetch_remote_torrent_info(url: str, timeout: float = 20.0) -> Any:
+        """Downloads a remote .torrent file over IPv4 HTTP/HTTPS and parses torrent_info."""
+        connector = aiohttp.TCPConnector(family=socket.AF_INET)
+        client_timeout = aiohttp.ClientTimeout(total=timeout)
+        async with aiohttp.ClientSession(connector=connector, timeout=client_timeout) as session:
+            async with session.get(url, allow_redirects=True) as resp:
+                if resp.status >= 400:
+                    raise RuntimeError(f"HTTP {resp.status} during .torrent fetch")
+                raw_bytes = await resp.read()
+        return lt.torrent_info(lt.bdecode(raw_bytes))
+
     async def resolve_metadata(
         self,
         source: str,
@@ -267,8 +344,8 @@ class TorrentSessionManager:
         timeout_sec: Optional[float] = None,
     ) -> TorrentMetadata:
         """
-        Resolves torrent metadata (name, info_hash, file list, sizes)
-        from a local .torrent file or a remote magnet URI via DHT/trackers.
+        Resolves torrent metadata (name, info_hash, file list, sizes) from a local .torrent file,
+        an HTTP/HTTPS .torrent URL, or a remote magnet URI via DHT/trackers without downloading payload bytes.
         """
         effective_timeout = timeout_sec if timeout_sec is not None else timeout
         clean_src = source.strip()
@@ -277,28 +354,7 @@ class TorrentSessionManager:
         if os.path.exists(clean_src) and not clean_src.startswith("magnet:"):
             try:
                 ti = lt.torrent_info(clean_src)
-                files = []
-                fs = ti.files()
-                for i in range(ti.num_files()):
-                    if fs.file_flags(i) & lt.file_storage.flag_pad_file:
-                        continue
-                    files.append(
-                        TorrentFileInfo(
-                            index=i,
-                            path=fs.file_path(i),
-                            size=fs.file_size(i),
-                            selected=True,
-                        )
-                    )
-                trackers = [t.url for t in ti.trackers()]
-                return TorrentMetadata(
-                    name=ti.name(),
-                    info_hash=str(ti.info_hash()),
-                    total_size=ti.total_size(),
-                    files=files,
-                    trackers=trackers,
-                    has_metadata=True,
-                )
+                return self._extract_metadata_from_ti(ti)
             except Exception as exc:
                 logger.error("Failed to read local torrent file %s: %s", clean_src, exc)
                 return TorrentMetadata(
@@ -308,7 +364,21 @@ class TorrentSessionManager:
                     has_metadata=False,
                 )
 
-        # 2. Magnet link resolution via temporary session handle
+        # 2. Remote HTTP/HTTPS .torrent URL
+        if clean_src.lower().startswith(("http://", "https://")):
+            try:
+                ti = await self._fetch_remote_torrent_info(clean_src, timeout=min(effective_timeout, 20.0))
+                return self._extract_metadata_from_ti(ti)
+            except Exception as exc:
+                logger.error("Failed to fetch remote torrent URL %s: %s", clean_src, exc)
+                return TorrentMetadata(
+                    name=os.path.basename(clean_src.split("?")[0]) or "torrent",
+                    info_hash="",
+                    total_size=0,
+                    has_metadata=False,
+                )
+
+        # 3. Magnet link resolution without payload transfer
         if clean_src.startswith("magnet:"):
             try:
                 params = lt.parse_magnet_uri(clean_src)
@@ -316,12 +386,38 @@ class TorrentSessionManager:
                 logger.error("Failed to parse magnet URI '%s': %s", clean_src, exc)
                 return TorrentMetadata(name="Invalid Magnet", info_hash="", total_size=0, has_metadata=False)
 
-            temp_dir = tempfile.gettempdir()
-            params.save_path = temp_dir
-            # Flag as paused so we only fetch metadata without pulling the payload
-            params.flags |= lt.torrent_flags.paused
+            existing_handle = None
+            try:
+                if hasattr(params, "info_hashes") and hasattr(self.session, "find_torrent"):
+                    if params.info_hashes.has_v1():
+                        cand = self.session.find_torrent(params.info_hashes.v1)
+                        if cand.is_valid():
+                            existing_handle = cand
+                    elif params.info_hashes.has_v2():
+                        cand = self.session.find_torrent(params.info_hashes.v2)
+                        if cand.is_valid():
+                            existing_handle = cand
+            except Exception:
+                existing_handle = None
 
-            handle = self.add_torrent(params)
+            created_temp_handle = False
+            temp_dir: Optional[str] = None
+            if existing_handle is not None:
+                handle = existing_handle
+            else:
+                created_temp_handle = True
+                temp_dir = tempfile.mkdtemp(prefix="getly_meta_")
+                params.save_path = temp_dir
+                # Fetch metadata only without downloading payload bytes or removing existing active handles
+                params.flags &= ~lt.torrent_flags.paused
+                params.flags &= ~lt.torrent_flags.auto_managed
+                params.flags |= (
+                    lt.torrent_flags.upload_mode
+                    | lt.torrent_flags.default_dont_download
+                    | lt.torrent_flags.stop_when_ready
+                )
+                handle = self.add_torrent(params)
+
             info_hash = str(handle.info_hash())
             name = params.name or f"Torrent [{info_hash[:8]}]"
 
@@ -330,31 +426,13 @@ class TorrentSessionManager:
                 while time.time() - start_t < effective_timeout:
                     if handle.status().has_metadata:
                         ti = handle.torrent_file()
-                        files = []
-                        fs = ti.files()
-                        for i in range(ti.num_files()):
-                            if fs.file_flags(i) & lt.file_storage.flag_pad_file:
-                                continue
-                            files.append(
-                                TorrentFileInfo(
-                                    index=i,
-                                    path=fs.file_path(i),
-                                    size=fs.file_size(i),
-                                    selected=True,
-                                )
-                            )
-                        trackers = [t.url for t in ti.trackers()]
-                        return TorrentMetadata(
-                            name=ti.name(),
-                            info_hash=info_hash,
-                            total_size=ti.total_size(),
-                            files=files,
-                            trackers=trackers,
-                            has_metadata=True,
-                        )
-                    await asyncio.sleep(0.5)
+                        return self._extract_metadata_from_ti(ti, info_hash=info_hash)
+                    await asyncio.sleep(0.25)
             finally:
-                self.remove_torrent(handle, delete_files=False)
+                if created_temp_handle:
+                    self.remove_torrent(handle, delete_files=False)
+                    if temp_dir:
+                        shutil.rmtree(temp_dir, ignore_errors=True)
 
             # Metadata resolution timed out before DHT peers replied
             return TorrentMetadata(
@@ -439,11 +517,29 @@ class TorrentDownloadEngine:
             except Exception as exc:
                 self.task.error_message = f"File torrent non valido: {exc}"
                 return False
+        elif clean_url.lower().startswith(("http://", "https://")):
+            try:
+                params = lt.add_torrent_params()
+                params.ti = await TorrentSessionManager._fetch_remote_torrent_info(clean_url)
+            except Exception as exc:
+                self.task.error_message = f"Download file torrent fallito: {exc}"
+                return False
         else:
             self.task.error_message = f"URL o file torrent inesistente: {clean_url}"
             return False
 
         params.save_path = str(dest_dir)
+
+        # Enforce zero-leak selective file priorities BEFORE adding torrent to session
+        if self.task.selected_files is not None:
+            prio_val = getattr(self.task, "priority", 4) or 4
+            selected_set = set(self.task.selected_files)
+            if getattr(params, "ti", None) is not None:
+                params.file_priorities = [
+                    prio_val if i in selected_set else 0 for i in range(params.ti.num_files())
+                ]
+            else:
+                params.flags |= lt.torrent_flags.default_dont_download
 
         # 2. Add to session
         try:
@@ -463,6 +559,7 @@ class TorrentDownloadEngine:
 
         # 3. Main monitoring loop
         metadata_configured = False
+        total_torrent_pieces = int(self.task.pieces_total or 0)
 
         while not self._is_cancelled:
             if not self.handle.is_valid():
@@ -475,6 +572,10 @@ class TorrentDownloadEngine:
             if status.has_metadata and not metadata_configured:
                 ti = self.handle.torrent_file()
                 metadata_configured = True
+                try:
+                    total_torrent_pieces = int(ti.num_pieces())
+                except Exception:
+                    total_torrent_pieces = 0
                 if not self.task.filename or self.task.filename == self.task.url:
                     self.task.filename = ti.name()
                 if self.task.total_size <= 0:
@@ -503,17 +604,23 @@ class TorrentDownloadEngine:
             self.task.peers = int(getattr(status, "num_peers", 0))
             self.task.speed_bps = float(getattr(status, "download_rate", 0.0))
             self.task.upload_speed_bps = float(getattr(status, "upload_rate", 0.0))
-            self.task.pieces_total = int(getattr(status, "num_pieces", 0))
+
+            pieces_bitfield = getattr(status, "pieces", None)
+            if total_torrent_pieces <= 0 and isinstance(pieces_bitfield, list) and len(pieces_bitfield) > 0:
+                total_torrent_pieces = len(pieces_bitfield)
+            if total_torrent_pieces > 0:
+                self.task.pieces_total = total_torrent_pieces
 
             # Update live file progress if metadata is available
             if status.has_metadata:
                 self.update_files_status()
 
-            # In libtorrent, status.pieces is a list of bools
-            if getattr(status, "is_finished", False):
+            # In libtorrent, status.num_pieces is the number of completed/have pieces,
+            # while ti.num_pieces() / len(status.pieces) is the total piece count.
+            if getattr(status, "is_finished", False) and self.task.pieces_total > 0:
                 pieces_done = self.task.pieces_total
-            elif isinstance(getattr(status, "pieces", None), list):
-                pieces_done = status.pieces.count(True)
+            elif isinstance(pieces_bitfield, list):
+                pieces_done = pieces_bitfield.count(True)
             else:
                 pieces_done = int(getattr(status, "num_pieces", 0))
             self.task.pieces_completed = int(pieces_done)

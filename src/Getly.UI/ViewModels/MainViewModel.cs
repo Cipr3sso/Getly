@@ -41,7 +41,22 @@ public partial class MainViewModel : ObservableObject
     private int _maxConcurrentConnections = 8;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(GlobalSpeedLimitKBps))]
     private long _globalSpeedLimitBps = 0;
+
+    public double GlobalSpeedLimitKBps
+    {
+        get => GlobalSpeedLimitBps / 1024.0;
+        set
+        {
+            long bps = double.IsNaN(value) || value <= 0 ? 0 : (long)(value * 1024.0);
+            if (GlobalSpeedLimitBps != bps)
+            {
+                GlobalSpeedLimitBps = bps;
+                OnPropertyChanged();
+            }
+        }
+    }
 
     [ObservableProperty]
     private bool _requireConfirmation = false;
@@ -55,8 +70,16 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty]
     private bool _enableFloatingWindow = true;
 
+    public LocalizationService L => LocalizationService.Instance;
+
     [ObservableProperty]
     private string _appTheme = "System";
+
+    [ObservableProperty]
+    private string _appLanguage = "it";
+
+    [ObservableProperty]
+    private string _accentPalette = "Ocean";
 
     [ObservableProperty]
     private bool _autostartEnabled = IsAutostartConfigured();
@@ -110,6 +133,46 @@ public partial class MainViewModel : ObservableObject
     private string _searchText = string.Empty;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsSortedByName))]
+    [NotifyPropertyChangedFor(nameof(IsSortedByCategory))]
+    [NotifyPropertyChangedFor(nameof(IsSortedBySize))]
+    [NotifyPropertyChangedFor(nameof(IsSortedByStatus))]
+    [NotifyPropertyChangedFor(nameof(IsSortedByProgress))]
+    [NotifyPropertyChangedFor(nameof(IsSortedByDate))]
+    private string _sortColumn = "Date";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SortDirectionGlyph))]
+    private bool _isSortDescending = true;
+
+    public bool IsSortedByName => string.Equals(SortColumn, "Name", StringComparison.OrdinalIgnoreCase);
+    public bool IsSortedByCategory => string.Equals(SortColumn, "Category", StringComparison.OrdinalIgnoreCase);
+    public bool IsSortedBySize => string.Equals(SortColumn, "Size", StringComparison.OrdinalIgnoreCase);
+    public bool IsSortedByStatus => string.Equals(SortColumn, "Status", StringComparison.OrdinalIgnoreCase);
+    public bool IsSortedByProgress => string.Equals(SortColumn, "Progress", StringComparison.OrdinalIgnoreCase);
+    public bool IsSortedByDate => string.Equals(SortColumn, "Date", StringComparison.OrdinalIgnoreCase);
+    public string SortDirectionGlyph => IsSortDescending ? "\uE70D" : "\uE70E";
+
+    [RelayCommand]
+    public void ToggleSort(string? column)
+    {
+        if (string.IsNullOrWhiteSpace(column)) return;
+
+        if (string.Equals(SortColumn, column, StringComparison.OrdinalIgnoreCase))
+        {
+            IsSortDescending = !IsSortDescending;
+        }
+        else
+        {
+            SortColumn = column;
+            IsSortDescending = !(string.Equals(column, "Name", StringComparison.OrdinalIgnoreCase)
+                                 || string.Equals(column, "Category", StringComparison.OrdinalIgnoreCase));
+        }
+
+        ApplyFilters();
+    }
+
+    [ObservableProperty]
     private bool _hasNoTasks;
 
     [ObservableProperty]
@@ -125,16 +188,16 @@ public partial class MainViewModel : ObservableObject
     private bool _vpnShieldActive = true;
 
     [ObservableProperty]
-    private string _vpnShieldStatusText = "VPN Shield Attivo";
+    private string _vpnShieldStatusText = LocalizationService.Instance.VpnShieldActiveShort;
 
     [ObservableProperty]
-    private string _activeAdaptersSummary = "Rilevamento reti in corso...";
+    private string _activeAdaptersSummary = LocalizationService.Instance.DetectingNetworks;
 
     [ObservableProperty]
     private bool _isBackendConnected;
 
     [ObservableProperty]
-    private string _statusMessage = "Pronto";
+    private string _statusMessage = LocalizationService.Instance.StatusReady;
 
     [ObservableProperty]
     private bool _minimizeToTrayOnClose = true;
@@ -148,7 +211,10 @@ public partial class MainViewModel : ObservableObject
 
     public MainViewModel(IpcClient? ipcClient = null, EngineSupervisor? supervisor = null)
     {
-        _supervisor = supervisor ?? new EngineSupervisor();
+        _supervisor = supervisor ?? new EngineSupervisor(
+            Program.AllowMultiInstance
+                ? $@"\\.\pipe\GetlyEngine_{Environment.ProcessId}"
+                : @"\\.\pipe\GetlyEngine");
         _ipcClient = ipcClient ?? new IpcClient(_supervisor.PipeName);
         try
         {
@@ -195,7 +261,7 @@ public partial class MainViewModel : ObservableObject
                 Debug.WriteLine($"[Settings] Sync error: {ex.Message}");
             }
 
-            StatusMessage = "Caricamento download...";
+            StatusMessage = L.StatusLoading;
             var initialTasks = await _ipcClient.GetTasksAsync();
             RunOnUI(() =>
             {
@@ -208,7 +274,7 @@ public partial class MainViewModel : ObservableObject
                     Tasks.Add(vm);
                 }
                 ApplyFilters();
-                StatusMessage = "Pronto";
+                StatusMessage = L.StatusReady;
             });
 
             // Initial stats query
@@ -240,12 +306,12 @@ public partial class MainViewModel : ObservableObject
         var query = SearchText.Trim();
         var category = SelectedNavCategory;
 
-        var matching = Tasks.Where(t =>
+        var filtered = Tasks.Where(t =>
         {
             // Category / Tab filter
             bool catMatch = category switch
             {
-                "DOWNLOADING" => t.IsActive && !t.IsDeleted,
+                "DOWNLOADING" => (t.IsActive || t.IsPendingConfirmation || string.Equals(t.Status, "PENDING", StringComparison.OrdinalIgnoreCase)) && !t.IsDeleted,
                 "COMPLETED" => t.IsCompleted && !t.IsDeleted,
                 "TORRENT" => t.IsTorrent && !t.IsDeleted,
                 "DELETED" => t.IsDeleted,
@@ -264,12 +330,71 @@ public partial class MainViewModel : ObservableObject
             }
 
             return true;
-        }).ToList();
+        });
 
-        FilteredTasks.Clear();
-        foreach (var item in matching)
+        IEnumerable<TaskItemViewModel> ordered = SortColumn.ToUpperInvariant() switch
         {
-            FilteredTasks.Add(item);
+            "NAME" => IsSortDescending
+                ? filtered.OrderByDescending(t => t.Filename, StringComparer.OrdinalIgnoreCase).ThenByDescending(t => t.CreatedAt)
+                : filtered.OrderBy(t => t.Filename, StringComparer.OrdinalIgnoreCase).ThenByDescending(t => t.CreatedAt),
+            "CATEGORY" => IsSortDescending
+                ? filtered.OrderByDescending(t => t.Category, StringComparer.OrdinalIgnoreCase).ThenByDescending(t => t.CreatedAt)
+                : filtered.OrderBy(t => t.Category, StringComparer.OrdinalIgnoreCase).ThenByDescending(t => t.CreatedAt),
+            "SIZE" => IsSortDescending
+                ? filtered.OrderByDescending(t => t.EffectiveSortSize).ThenByDescending(t => t.CreatedAt)
+                : filtered.OrderBy(t => t.EffectiveSortSize).ThenByDescending(t => t.CreatedAt),
+            "STATUS" => IsSortDescending
+                ? filtered.OrderByDescending(t => t.SpeedBps).ThenByDescending(t => t.StatusSortRank).ThenByDescending(t => t.CreatedAt)
+                : filtered.OrderBy(t => t.SpeedBps).ThenBy(t => t.StatusSortRank).ThenByDescending(t => t.CreatedAt),
+            "PROGRESS" => IsSortDescending
+                ? filtered.OrderByDescending(t => t.Progress).ThenByDescending(t => t.CreatedAt)
+                : filtered.OrderBy(t => t.Progress).ThenByDescending(t => t.CreatedAt),
+            _ => IsSortDescending
+                ? filtered.OrderByDescending(t => t.CreatedAt)
+                : filtered.OrderBy(t => t.CreatedAt),
+        };
+
+        var matching = ordered.ToList();
+
+        if (FilteredTasks.Count == matching.Count && FilteredTasks.SequenceEqual(matching))
+        {
+            HasNoTasks = FilteredTasks.Count == 0;
+            return;
+        }
+
+        var prevSelected = SelectedTask;
+        var targetSet = new System.Collections.Generic.HashSet<TaskItemViewModel>(matching);
+
+        for (int i = FilteredTasks.Count - 1; i >= 0; i--)
+        {
+            if (!targetSet.Contains(FilteredTasks[i]))
+            {
+                FilteredTasks.RemoveAt(i);
+            }
+        }
+
+        for (int targetIndex = 0; targetIndex < matching.Count; targetIndex++)
+        {
+            var desired = matching[targetIndex];
+            if (targetIndex < FilteredTasks.Count && ReferenceEquals(FilteredTasks[targetIndex], desired))
+            {
+                continue;
+            }
+
+            int currentIndex = FilteredTasks.IndexOf(desired);
+            if (currentIndex >= 0)
+            {
+                FilteredTasks.Move(currentIndex, targetIndex);
+            }
+            else
+            {
+                FilteredTasks.Insert(targetIndex, desired);
+            }
+        }
+
+        if (prevSelected is not null && targetSet.Contains(prevSelected) && SelectedTask != prevSelected)
+        {
+            SelectedTask = prevSelected;
         }
         HasNoTasks = FilteredTasks.Count == 0;
     }
@@ -335,21 +460,37 @@ public partial class MainViewModel : ObservableObject
 
             // Delta update: update only tasks included in this tick frame
             bool listStructureChanged = false;
+            TaskItemViewModel? firstNotifiable = null;
             foreach (var taskDto in tick.Tasks)
             {
                 if (_taskIndex.TryGetValue(taskDto.TaskId, out var existing))
                 {
+                    double prevCreatedAt = existing.CreatedAt;
+                    string prevStatus = existing.Status;
+                    string prevCategory = existing.Category;
+                    string prevFilename = existing.Filename;
+                    long prevSize = existing.EffectiveSortSize;
+                    double prevProgress = existing.Progress;
                     existing.UpdateFrom(taskDto);
+                    if (Math.Abs(existing.CreatedAt - prevCreatedAt) > 0.001
+                        || !string.Equals(existing.Status, prevStatus, StringComparison.OrdinalIgnoreCase)
+                        || !string.Equals(existing.Category, prevCategory, StringComparison.OrdinalIgnoreCase)
+                        || (IsSortedByName && !string.Equals(existing.Filename, prevFilename, StringComparison.OrdinalIgnoreCase))
+                        || (IsSortedBySize && existing.EffectiveSortSize != prevSize)
+                        || (IsSortedByProgress && Math.Abs(existing.Progress - prevProgress) >= 1.0))
+                    {
+                        listStructureChanged = true;
+                    }
                 }
                 else
                 {
                     var newVm = new TaskItemViewModel(taskDto);
                     _taskIndex[newVm.TaskId] = newVm;
-                    Tasks.Add(newVm);
+                    Tasks.Insert(0, newVm);
                     listStructureChanged = true;
-                    if (newVm.IsActive || newVm.IsPendingConfirmation)
+                    if (firstNotifiable is null && (newVm.IsActive || newVm.IsPendingConfirmation))
                     {
-                        TaskNotificationTriggered?.Invoke(newVm);
+                        firstNotifiable = newVm;
                     }
                 }
             }
@@ -357,6 +498,11 @@ public partial class MainViewModel : ObservableObject
             if (listStructureChanged)
             {
                 ApplyFilters();
+            }
+
+            if (firstNotifiable is not null)
+            {
+                TaskNotificationTriggered?.Invoke(firstNotifiable);
             }
 
             // Update network adapters summary and collection - strictly active internet/VPN adapters only
@@ -438,7 +584,7 @@ public partial class MainViewModel : ObservableObject
         RunOnUI(() =>
         {
             VpnShieldActive = stats.VpnShieldEnabled;
-            VpnShieldStatusText = stats.VpnShieldEnabled ? "VPN Shield Attivo (Kill-Switch)" : "VPN Shield Disattivo";
+            VpnShieldStatusText = stats.VpnShieldEnabled ? L.VpnShieldActive : L.VpnShieldInactive;
             var validAdapters = stats.ActiveAdapters.Where(a => !IsExcludedVirtualInterface(a)).ToList();
             if (validAdapters.Count > 0)
             {
@@ -470,7 +616,16 @@ public partial class MainViewModel : ObservableObject
         await AddDownloadWithParamsAsync(url);
     }
 
-    public async Task AddDownloadWithParamsAsync(string url, string? category = null, bool startPaused = false, string? filename = null, string? destDir = null)
+    public async Task AddDownloadWithParamsAsync(
+        string url,
+        string? category = null,
+        bool startPaused = false,
+        string? filename = null,
+        string? destDir = null,
+        List<int>? selectedFiles = null,
+        string? infoHash = null,
+        long totalSize = 0,
+        bool skipVpnWarning = false)
     {
         if (string.IsNullOrWhiteSpace(url)) return;
 
@@ -481,7 +636,7 @@ public partial class MainViewModel : ObservableObject
             || string.Equals(category, "Torrents", StringComparison.OrdinalIgnoreCase);
 
         // Privacy check: intercept torrent/magnet BEFORE initiating any connection or announcing IP if not protected by a VPN
-        if (isTorrent && WarnOnTorrentWithoutVpn && !HasActiveVpn)
+        if (!skipVpnWarning && isTorrent && WarnOnTorrentWithoutVpn && !HasActiveVpn)
         {
             if (ConfirmTorrentWithoutVpnPromptAsync != null)
             {
@@ -498,7 +653,15 @@ public partial class MainViewModel : ObservableObject
         {
             StatusMessage = "Aggiunta download...";
             string targetDir = string.IsNullOrWhiteSpace(destDir) ? DefaultDownloadDir : destDir;
-            var task = await _ipcClient.AddTaskAsync(cleanUrl, category: category, destDir: targetDir, filename: filename, startPaused: startPaused);
+            var task = await _ipcClient.AddTaskAsync(
+                cleanUrl,
+                category: category,
+                destDir: targetDir,
+                filename: filename,
+                startPaused: startPaused,
+                selectedFiles: selectedFiles,
+                infoHash: infoHash,
+                totalSize: totalSize);
             RunOnUI(() =>
             {
                 TaskItemViewModel vm;
@@ -506,11 +669,13 @@ public partial class MainViewModel : ObservableObject
                 {
                     vm = new TaskItemViewModel(task);
                     _taskIndex[vm.TaskId] = vm;
-                    Tasks.Add(vm);
+                    Tasks.Insert(0, vm);
                     ApplyFilters();
                 }
                 else
                 {
+                    existing.UpdateFrom(task);
+                    ApplyFilters();
                     vm = existing;
                 }
                 StatusMessage = "Download aggiunto alla coda.";
@@ -520,6 +685,80 @@ public partial class MainViewModel : ObservableObject
         catch (Exception ex)
         {
             StatusMessage = $"Errore aggiunta: {ex.Message}";
+        }
+    }
+
+    public async Task<int> AddDownloadsBatchAsync(IReadOnlyList<BatchTaskRequest> items, bool startPaused = false)
+    {
+        if (items.Count == 0)
+            return 0;
+
+        try
+        {
+            StatusMessage = $"Aggiunta di {items.Count} download in corso...";
+            var addedDtos = new List<TaskItemDto>(items.Count);
+
+            const int chunkSize = 150;
+            for (int offset = 0; offset < items.Count; offset += chunkSize)
+            {
+                int count = Math.Min(chunkSize, items.Count - offset);
+                var slice = new List<BatchTaskRequest>(count);
+                for (int i = 0; i < count; i++)
+                {
+                    var src = items[offset + i];
+                    string targetDir = string.IsNullOrWhiteSpace(src.DestDir) ? DefaultDownloadDir : src.DestDir;
+                    slice.Add(src with
+                    {
+                        DestDir = targetDir,
+                        StartPaused = startPaused || src.StartPaused
+                    });
+                }
+
+                var chunkResult = await _ipcClient.AddTasksBatchAsync(slice, timeoutMs: 30000);
+                addedDtos.AddRange(chunkResult);
+            }
+
+            RunOnUI(() =>
+            {
+                TaskItemViewModel? firstNotifiable = null;
+                foreach (var dto in addedDtos)
+                {
+                    TaskItemViewModel vm;
+                    if (!_taskIndex.TryGetValue(dto.TaskId, out var existing))
+                    {
+                        vm = new TaskItemViewModel(dto);
+                        _taskIndex[vm.TaskId] = vm;
+                        Tasks.Insert(0, vm);
+                    }
+                    else
+                    {
+                        existing.UpdateFrom(dto);
+                        vm = existing;
+                    }
+
+                    if (firstNotifiable is null && !vm.IsPaused)
+                    {
+                        firstNotifiable = vm;
+                    }
+                }
+
+                ApplyFilters();
+                StatusMessage = startPaused
+                    ? $"Aggiunti in pausa {addedDtos.Count} download."
+                    : $"Aggiunti {addedDtos.Count} download alla coda.";
+
+                if (firstNotifiable is not null)
+                {
+                    TaskNotificationTriggered?.Invoke(firstNotifiable);
+                }
+            });
+
+            return addedDtos.Count;
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Errore aggiunta multipla: {ex.Message}";
+            return 0;
         }
     }
 
@@ -825,6 +1064,11 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
+    public Task<TorrentMetadataDto> ResolveTorrentMetadataAsync(string source, double timeoutSec = 25.0, CancellationToken cancellationToken = default)
+    {
+        return _ipcClient.ResolveTorrentMetadataAsync(source, timeoutSec, cancellationToken);
+    }
+
     public static string GetSettingsFilePath()
     {
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -839,7 +1083,7 @@ public partial class MainViewModel : ObservableObject
             if (File.Exists(filePath))
             {
                 var json = File.ReadAllText(filePath);
-                var settings = JsonSerializer.Deserialize<GetlySettingsModel>(json);
+                var settings = JsonSerializer.Deserialize(json, AppJsonContext.Default.GetlySettingsModel);
                 if (settings != null)
                 {
                     if (!string.IsNullOrWhiteSpace(settings.DefaultDownloadDir))
@@ -857,8 +1101,13 @@ public partial class MainViewModel : ObservableObject
                     MinimizeToTrayOnClose = settings.MinimizeToTrayOnClose;
                     if (!string.IsNullOrWhiteSpace(settings.AppTheme))
                         AppTheme = settings.AppTheme;
+                    if (!string.IsNullOrWhiteSpace(settings.AppLanguage))
+                        AppLanguage = LocalizationService.Normalize(settings.AppLanguage);
+                    if (!string.IsNullOrWhiteSpace(settings.AccentPalette))
+                        AccentPalette = settings.AccentPalette;
                 }
             }
+            LocalizationService.Instance.SetLanguage(AppLanguage);
         }
         catch (Exception ex)
         {
@@ -884,7 +1133,9 @@ public partial class MainViewModel : ObservableObject
                 AutostartEnabled = AutostartEnabled,
                 EnableFloatingWindow = EnableFloatingWindow,
                 MinimizeToTrayOnClose = MinimizeToTrayOnClose,
-                AppTheme = AppTheme
+                AppTheme = AppTheme,
+                AppLanguage = AppLanguage,
+                AccentPalette = AccentPalette
             };
 
             var filePath = GetSettingsFilePath();
@@ -894,7 +1145,7 @@ public partial class MainViewModel : ObservableObject
                 Directory.CreateDirectory(dir);
             }
 
-            var json = JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true });
+            var json = JsonSerializer.Serialize(settings, IndentedSettingsJsonContext.Default.GetlySettingsModel);
             await File.WriteAllTextAsync(filePath, json);
 
             if (_ipcClient.IsConnected)
@@ -913,11 +1164,11 @@ public partial class MainViewModel : ObservableObject
                 );
             }
 
-            StatusMessage = "Impostazioni applicate con successo.";
+            StatusMessage = L.SettingsAppliedSuccess;
         }
         catch (Exception ex)
         {
-            StatusMessage = $"Errore applicazione impostazioni: {ex.Message}";
+            StatusMessage = L.IsEnglish ? $"Settings error: {ex.Message}" : $"Errore applicazione impostazioni: {ex.Message}";
         }
     }
 
@@ -956,4 +1207,6 @@ public class GetlySettingsModel
     public bool EnableFloatingWindow { get; set; } = true;
     public bool MinimizeToTrayOnClose { get; set; } = true;
     public string AppTheme { get; set; } = "System";
+    public string AppLanguage { get; set; } = "it";
+    public string AccentPalette { get; set; } = "Ocean";
 }

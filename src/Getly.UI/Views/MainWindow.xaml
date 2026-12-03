@@ -5,6 +5,7 @@
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     xmlns:vm="using:Getly.UI.ViewModels"
+    xmlns:services="using:Getly.UI.Services"
     Title="Getly Download Manager"
     mc:Ignorable="d">
 
@@ -49,6 +50,34 @@
                     </Border>
                 </Grid>
             </DataTemplate>
+
+            <DataTemplate x:Key="TorrentFileSelectionItemTemplate" x:DataType="vm:TorrentFileSelectionItem">
+                <Grid Margin="0,2" Padding="4,2">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <CheckBox Grid.Column="0" IsChecked="{x:Bind IsSelected, Mode=TwoWay}" MinWidth="26" Margin="0,0,8,0" VerticalAlignment="Center" />
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                        <TextBlock Text="{x:Bind Name}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" TextTrimming="CharacterEllipsis" MaxLines="1" ToolTipService.ToolTip="{x:Bind Path}" />
+                        <TextBlock Text="{x:Bind Path}" FontSize="10" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" MaxLines="1" ToolTipService.ToolTip="{x:Bind Path}" />
+                    </StackPanel>
+                    <TextBlock Grid.Column="2" Text="{x:Bind SizeFormatted}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" TextAlignment="Right" Margin="8,0,0,0" />
+                </Grid>
+            </DataTemplate>
+
+            <Style x:Key="ColumnHeaderButtonStyle" TargetType="Button">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="Padding" Value="4,4,6,4" />
+                <Setter Property="MinHeight" Value="28" />
+                <Setter Property="MinWidth" Value="0" />
+                <Setter Property="HorizontalAlignment" Value="Stretch" />
+                <Setter Property="HorizontalContentAlignment" Value="Left" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+                <Setter Property="CornerRadius" Value="4" />
+            </Style>
         </Grid.Resources>
         <Grid.RowDefinitions>
             <!-- App Title Bar -->
@@ -71,16 +100,28 @@
                 <ColumnDefinition Width="140" />
             </Grid.ColumnDefinitions>
 
-            <StackPanel Grid.Column="0" Margin="16,0,0,0" Orientation="Horizontal" VerticalAlignment="Center" Spacing="8">
-                <FontIcon Glyph="&#xE896;" FontSize="14" Foreground="#3B82F6" />
+            <StackPanel Grid.Column="0" Margin="14,0,0,0" Orientation="Horizontal" VerticalAlignment="Center" Spacing="8">
+                <Border
+                    Width="24"
+                    Height="24"
+                    CornerRadius="6"
+                    Background="{ThemeResource BrandSoftFillBrush}"
+                    BorderBrush="{ThemeResource BrandSoftBorderBrush}"
+                    BorderThickness="1"
+                    VerticalAlignment="Center">
+                    <FontIcon Glyph="&#xE896;" FontSize="12" Foreground="{ThemeResource BrandAccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
                 <TextBlock Text="Getly" FontWeight="SemiBold" FontSize="12" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" />
-                <Border Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="4" Padding="6,2,6,2" VerticalAlignment="Center">
-                    <TextBlock Text="v1.0 Preview" FontSize="10" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontWeight="Medium" />
+                <Border Background="{ThemeResource BrandSoftFillBrush}" BorderBrush="{ThemeResource BrandSoftBorderBrush}" BorderThickness="1" CornerRadius="4" Padding="6,2,6,2" VerticalAlignment="Center">
+                    <TextBlock Text="v1.0 Preview" FontSize="10" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" FontWeight="SemiBold" />
                 </Border>
             </StackPanel>
 
             <!-- Dedicated Window Dragging Area -->
             <Border Grid.Column="1" Background="Transparent" x:Name="TitleDragArea" />
+
+            <!-- Subtle Bottom Brand Gradient Strip -->
+            <Border Grid.ColumnSpan="3" Height="2" VerticalAlignment="Bottom" IsHitTestVisible="False" Background="{ThemeResource BrandGradientBrush}" Opacity="0.85" />
         </Grid>
 
         <!-- Main Body: Navigation View -->
@@ -98,39 +139,39 @@
             SelectionChanged="NavView_SelectionChanged"
             ItemInvoked="NavView_ItemInvoked">
             <NavigationView.MenuItems>
-                <NavigationViewItem Content="Tutti i download" Tag="ALL">
+                <NavigationViewItem Content="{x:Bind ViewModel.L.NavAll, Mode=OneWay}" Tag="ALL" AutomationProperties.AutomationId="NavAll">
                     <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE896;" />
+                        <FontIcon Glyph="&#xE896;" Foreground="{ThemeResource BrandAccentBrush}" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="In corso" Tag="DOWNLOADING">
+                <NavigationViewItem Content="{x:Bind ViewModel.L.NavDownloading, Mode=OneWay}" Tag="DOWNLOADING" AutomationProperties.AutomationId="NavDownloading">
                     <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE768;" />
+                        <FontIcon Glyph="&#xE768;" Foreground="{ThemeResource InfoAccentBrush}" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="Completati" Tag="COMPLETED">
+                <NavigationViewItem Content="{x:Bind ViewModel.L.NavCompleted, Mode=OneWay}" Tag="COMPLETED" AutomationProperties.AutomationId="NavCompleted">
                     <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE73E;" />
+                        <FontIcon Glyph="&#xE73E;" Foreground="{ThemeResource SuccessAccentBrush}" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="Torrent / P2P" Tag="TORRENT">
+                <NavigationViewItem Content="{x:Bind ViewModel.L.NavTorrent, Mode=OneWay}" Tag="TORRENT" AutomationProperties.AutomationId="NavTorrent">
                     <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE774;" />
+                        <FontIcon Glyph="&#xE774;" Foreground="{ThemeResource PurpleAccentBrush}" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="Site Grabber" Tag="SiteGrabber">
+                <NavigationViewItem Content="{x:Bind ViewModel.L.NavSiteGrabber, Mode=OneWay}" Tag="SiteGrabber" AutomationProperties.AutomationId="NavSiteGrabber">
                     <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE753;" />
+                        <FontIcon Glyph="&#xE753;" Foreground="{ThemeResource CyanAccentBrush}" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="Eliminati" Tag="DELETED">
+                <NavigationViewItem Content="{x:Bind ViewModel.L.NavDeleted, Mode=OneWay}" Tag="DELETED" AutomationProperties.AutomationId="NavDeleted">
                     <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE74D;" />
+                        <FontIcon Glyph="&#xE74D;" Foreground="{ThemeResource DangerAccentBrush}" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="Schede di Rete" Tag="Network">
+                <NavigationViewItem Content="{x:Bind ViewModel.L.NavNetwork, Mode=OneWay}" Tag="Network" AutomationProperties.AutomationId="NavNetwork">
                     <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE839;" />
+                        <FontIcon Glyph="&#xE839;" Foreground="{ThemeResource WarningAccentBrush}" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
             </NavigationView.MenuItems>
@@ -164,14 +205,42 @@
                             DefaultLabelPosition="Right"
                             IsDynamicOverflowEnabled="True"
                             Background="Transparent">
-                            <AppBarButton Icon="Add" Label="Nuovo Download" Click="OnAddDownloadClick" />
-                            <AppBarButton Icon="AllApps" Label="📦 Download Batch" Click="OnBatchDownloadClick" ToolTipService.ToolTip="Aggiungi una lista di download da testo o link" />
-                            <AppBarButton Icon="Globe" Label="🌐 Site Grabber" Click="OnSiteGrabberClick" ToolTipService.ToolTip="Esplora e cattura file da pagine web con scansione ricorsiva di profondità" />
+                            <AppBarButton Label="{x:Bind ViewModel.L.CmdAddDownload, Mode=OneWay}" AutomationProperties.AutomationId="BtnAddDownload" Click="OnAddDownloadClick">
+                                <AppBarButton.Icon>
+                                    <FontIcon Glyph="&#xE710;" Foreground="{ThemeResource BrandAccentBrush}" />
+                                </AppBarButton.Icon>
+                            </AppBarButton>
+                            <AppBarButton Label="{x:Bind ViewModel.L.CmdBatchDownload, Mode=OneWay}" AutomationProperties.AutomationId="BtnBatchDownload" Click="OnBatchDownloadClick" ToolTipService.ToolTip="{x:Bind ViewModel.L.CmdBatchTooltip, Mode=OneWay}">
+                                <AppBarButton.Icon>
+                                    <FontIcon Glyph="&#xE71D;" Foreground="{ThemeResource PurpleAccentBrush}" />
+                                </AppBarButton.Icon>
+                            </AppBarButton>
+                            <AppBarButton Label="{x:Bind ViewModel.L.CmdSiteGrabber, Mode=OneWay}" AutomationProperties.AutomationId="BtnSiteGrabber" Click="OnSiteGrabberClick" ToolTipService.ToolTip="{x:Bind ViewModel.L.CmdSiteGrabberTooltip, Mode=OneWay}">
+                                <AppBarButton.Icon>
+                                    <FontIcon Glyph="&#xE774;" Foreground="{ThemeResource CyanAccentBrush}" />
+                                </AppBarButton.Icon>
+                            </AppBarButton>
                             <AppBarSeparator />
-                            <AppBarButton Icon="Play" Label="Riprendi" Command="{x:Bind ViewModel.ResumeTaskCommand}" CommandParameter="{x:Bind ViewModel.SelectedTask, Mode=OneWay}" />
-                            <AppBarButton Icon="Pause" Label="Pausa" Command="{x:Bind ViewModel.PauseTaskCommand}" CommandParameter="{x:Bind ViewModel.SelectedTask, Mode=OneWay}" />
-                            <AppBarButton Icon="Undo" Label="Ripristina" Command="{x:Bind ViewModel.RestoreTaskCommand}" CommandParameter="{x:Bind ViewModel.SelectedTask, Mode=OneWay}" ToolTipService.ToolTip="Ripristina il download selezionato da Eliminati" />
-                            <AppBarButton Icon="Delete" Label="Elimina" Click="OnDeleteButtonClick" />
+                            <AppBarButton Label="{x:Bind ViewModel.L.CmdResume, Mode=OneWay}" AutomationProperties.AutomationId="BtnResume" Command="{x:Bind ViewModel.ResumeTaskCommand}" CommandParameter="{x:Bind ViewModel.SelectedTask, Mode=OneWay}">
+                                <AppBarButton.Icon>
+                                    <FontIcon Glyph="&#xE768;" Foreground="{ThemeResource SuccessAccentBrush}" />
+                                </AppBarButton.Icon>
+                            </AppBarButton>
+                            <AppBarButton Label="{x:Bind ViewModel.L.CmdPause, Mode=OneWay}" AutomationProperties.AutomationId="BtnPause" Command="{x:Bind ViewModel.PauseTaskCommand}" CommandParameter="{x:Bind ViewModel.SelectedTask, Mode=OneWay}">
+                                <AppBarButton.Icon>
+                                    <FontIcon Glyph="&#xE769;" Foreground="{ThemeResource WarningAccentBrush}" />
+                                </AppBarButton.Icon>
+                            </AppBarButton>
+                            <AppBarButton Label="{x:Bind ViewModel.L.CmdRestore, Mode=OneWay}" AutomationProperties.AutomationId="BtnRestore" Command="{x:Bind ViewModel.RestoreTaskCommand}" CommandParameter="{x:Bind ViewModel.SelectedTask, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind ViewModel.L.CmdRestoreTooltip, Mode=OneWay}">
+                                <AppBarButton.Icon>
+                                    <FontIcon Glyph="&#xE7A7;" Foreground="{ThemeResource InfoAccentBrush}" />
+                                </AppBarButton.Icon>
+                            </AppBarButton>
+                            <AppBarButton Label="{x:Bind ViewModel.L.CmdDelete, Mode=OneWay}" AutomationProperties.AutomationId="BtnDelete" Click="OnDeleteButtonClick">
+                                <AppBarButton.Icon>
+                                    <FontIcon Glyph="&#xE74D;" Foreground="{ThemeResource DangerAccentBrush}" />
+                                </AppBarButton.Icon>
+                            </AppBarButton>
                         </CommandBar>
 
                         <!-- Search Input -->
@@ -180,40 +249,81 @@
                             MinWidth="180"
                             Width="240"
                             VerticalAlignment="Center"
-                            PlaceholderText="Cerca tra i download..."
+                            AutomationProperties.AutomationId="TxtSearchDownloads"
+                            AutomationProperties.Name="{x:Bind ViewModel.L.SearchAccessibleName, Mode=OneWay}"
+                            PlaceholderText="{x:Bind ViewModel.L.SearchPlaceholder, Mode=OneWay}"
                             QueryIcon="Find"
                             Text="{x:Bind ViewModel.SearchText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                     </Grid>
 
                     <!-- Table Header Row -->
-                    <Border Grid.Row="1" Background="{ThemeResource LayerFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6" Padding="12,0,12,0" Height="40">
+                    <Border Grid.Row="1" Background="{ThemeResource HeaderSurfaceBrush}" BorderBrush="{ThemeResource BrandSoftBorderBrush}" BorderThickness="1" CornerRadius="6" Padding="12,0,12,0" Height="40">
                         <Grid VerticalAlignment="Center">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="52" />
+                                <ColumnDefinition Width="60" />
                                 <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="110" />
-                                <ColumnDefinition Width="120" />
-                                <ColumnDefinition Width="120" />
-                                <ColumnDefinition Width="140" />
+                                <ColumnDefinition Width="100" />
+                                <ColumnDefinition Width="112" />
+                                <ColumnDefinition Width="108" />
+                                <ColumnDefinition Width="115" />
+                                <ColumnDefinition Width="88" />
                             </Grid.ColumnDefinitions>
 
                             <!-- CheckBox for Select All -->
                             <CheckBox
                                 Grid.Column="0"
                                 x:Name="SelectAllCheckBox"
+                                AutomationProperties.AutomationId="ChkSelectAll"
+                                AutomationProperties.Name="{x:Bind ViewModel.L.SelectAllTooltip, Mode=OneWay}"
                                 MinWidth="0"
                                 Padding="0"
                                 Margin="4,0,0,0"
                                 HorizontalAlignment="Left"
                                 VerticalAlignment="Center"
                                 Click="SelectAllCheckBox_Click"
-                                ToolTipService.ToolTip="Seleziona / Deseleziona tutti" />
+                                ToolTipService.ToolTip="{x:Bind ViewModel.L.SelectAllTooltip, Mode=OneWay}" />
 
-                            <TextBlock Grid.Column="1" Text="Nome File / URL" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" Margin="0" Padding="4,0,0,0" />
-                            <TextBlock Grid.Column="2" Text="Categoria" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" Margin="0" />
-                            <TextBlock Grid.Column="3" Text="Dimensioni" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" Margin="0" />
-                            <TextBlock Grid.Column="4" Text="Velocità / Stato" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" Margin="0" />
-                            <TextBlock Grid.Column="5" Text="Progresso / ETA" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" Margin="0" />
+                            <Button Grid.Column="1" Style="{StaticResource ColumnHeaderButtonStyle}" AutomationProperties.AutomationId="BtnSortName" AutomationProperties.Name="{x:Bind ViewModel.L.ColNameSortTip, Mode=OneWay}" Tag="Name" Click="OnSortHeaderClick" ToolTipService.ToolTip="{x:Bind ViewModel.L.ColNameSortTip, Mode=OneWay}">
+                                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                    <TextBlock Text="{x:Bind ViewModel.L.ColName, Mode=OneWay}" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                    <FontIcon Glyph="{x:Bind ViewModel.SortDirectionGlyph, Mode=OneWay}" Visibility="{x:Bind ViewModel.IsSortedByName, Mode=OneWay}" FontSize="9" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <Button Grid.Column="2" Style="{StaticResource ColumnHeaderButtonStyle}" AutomationProperties.AutomationId="BtnSortCategory" AutomationProperties.Name="{x:Bind ViewModel.L.ColCategorySortTip, Mode=OneWay}" Tag="Category" Click="OnSortHeaderClick" ToolTipService.ToolTip="{x:Bind ViewModel.L.ColCategorySortTip, Mode=OneWay}">
+                                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                    <TextBlock Text="{x:Bind ViewModel.L.ColCategory, Mode=OneWay}" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                    <FontIcon Glyph="{x:Bind ViewModel.SortDirectionGlyph, Mode=OneWay}" Visibility="{x:Bind ViewModel.IsSortedByCategory, Mode=OneWay}" FontSize="9" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <Button Grid.Column="3" Style="{StaticResource ColumnHeaderButtonStyle}" AutomationProperties.AutomationId="BtnSortSize" AutomationProperties.Name="{x:Bind ViewModel.L.ColSizeSortTip, Mode=OneWay}" Tag="Size" Click="OnSortHeaderClick" ToolTipService.ToolTip="{x:Bind ViewModel.L.ColSizeSortTip, Mode=OneWay}">
+                                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                    <TextBlock Text="{x:Bind ViewModel.L.ColSize, Mode=OneWay}" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                    <FontIcon Glyph="{x:Bind ViewModel.SortDirectionGlyph, Mode=OneWay}" Visibility="{x:Bind ViewModel.IsSortedBySize, Mode=OneWay}" FontSize="9" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <Button Grid.Column="4" Style="{StaticResource ColumnHeaderButtonStyle}" AutomationProperties.AutomationId="BtnSortStatus" AutomationProperties.Name="{x:Bind ViewModel.L.ColStatusSortTip, Mode=OneWay}" Tag="Status" Click="OnSortHeaderClick" ToolTipService.ToolTip="{x:Bind ViewModel.L.ColStatusSortTip, Mode=OneWay}">
+                                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                    <TextBlock Text="{x:Bind ViewModel.L.ColStatus, Mode=OneWay}" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                    <FontIcon Glyph="{x:Bind ViewModel.SortDirectionGlyph, Mode=OneWay}" Visibility="{x:Bind ViewModel.IsSortedByStatus, Mode=OneWay}" FontSize="9" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <Button Grid.Column="5" Style="{StaticResource ColumnHeaderButtonStyle}" AutomationProperties.AutomationId="BtnSortProgress" AutomationProperties.Name="{x:Bind ViewModel.L.ColProgressSortTip, Mode=OneWay}" Tag="Progress" Click="OnSortHeaderClick" ToolTipService.ToolTip="{x:Bind ViewModel.L.ColProgressSortTip, Mode=OneWay}">
+                                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                    <TextBlock Text="{x:Bind ViewModel.L.ColProgress, Mode=OneWay}" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                    <FontIcon Glyph="{x:Bind ViewModel.SortDirectionGlyph, Mode=OneWay}" Visibility="{x:Bind ViewModel.IsSortedByProgress, Mode=OneWay}" FontSize="9" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <Button Grid.Column="6" Style="{StaticResource ColumnHeaderButtonStyle}" AutomationProperties.AutomationId="BtnSortDate" AutomationProperties.Name="{x:Bind ViewModel.L.ColDateSortTip, Mode=OneWay}" Tag="Date" Click="OnSortHeaderClick" ToolTipService.ToolTip="{x:Bind ViewModel.L.ColDateSortTip, Mode=OneWay}">
+                                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                    <TextBlock Text="{x:Bind ViewModel.L.ColDate, Mode=OneWay}" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                    <FontIcon Glyph="{x:Bind ViewModel.SortDirectionGlyph, Mode=OneWay}" Visibility="{x:Bind ViewModel.IsSortedByDate, Mode=OneWay}" FontSize="9" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
                         </Grid>
                     </Border>
 
@@ -221,6 +331,8 @@
                     <ListView
                         Grid.Row="2"
                         x:Name="DownloadsListView"
+                        AutomationProperties.AutomationId="LstDownloads"
+                        AutomationProperties.Name="Elenco download"
                         ItemsSource="{x:Bind ViewModel.FilteredTasks, Mode=OneWay}"
                         SelectedItem="{x:Bind ViewModel.SelectedTask, Mode=TwoWay}"
                         SelectionMode="Single"
@@ -265,15 +377,16 @@
                                     </Border.ContextFlyout>
                                     <Grid VerticalAlignment="Center">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="52" />
+                                            <ColumnDefinition Width="60" />
                                             <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="110" />
-                                            <ColumnDefinition Width="120" />
-                                            <ColumnDefinition Width="120" />
-                                            <ColumnDefinition Width="140" />
+                                            <ColumnDefinition Width="100" />
+                                            <ColumnDefinition Width="112" />
+                                            <ColumnDefinition Width="108" />
+                                            <ColumnDefinition Width="115" />
+                                            <ColumnDefinition Width="88" />
                                         </Grid.ColumnDefinitions>
 
-                                        <!-- Multi-Select CheckBox + Status Icon -->
+                                        <!-- Multi-Select CheckBox + Status Icon Badge -->
                                         <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Left" VerticalAlignment="Center">
                                             <CheckBox
                                                 IsChecked="{x:Bind IsSelected, Mode=TwoWay}"
@@ -281,12 +394,20 @@
                                                 Padding="0"
                                                 Margin="0"
                                                 VerticalAlignment="Center" />
-                                            <FontIcon
-                                                Glyph="{x:Bind StatusIconGlyph, Mode=OneWay}"
-                                                FontSize="14"
-                                                Foreground="{x:Bind StatusColor, Mode=OneWay}"
+                                            <Border
+                                                Width="26"
+                                                Height="26"
+                                                CornerRadius="6"
+                                                Background="{x:Bind StatusTintBackground, Mode=OneWay}"
                                                 VerticalAlignment="Center"
-                                                ToolTipService.ToolTip="{x:Bind ErrorToolTip, Mode=OneWay}" />
+                                                ToolTipService.ToolTip="{x:Bind ErrorToolTip, Mode=OneWay}">
+                                                <FontIcon
+                                                    Glyph="{x:Bind StatusIconGlyph, Mode=OneWay}"
+                                                    FontSize="13"
+                                                    Foreground="{x:Bind StatusColor, Mode=OneWay}"
+                                                    HorizontalAlignment="Center"
+                                                    VerticalAlignment="Center" />
+                                            </Border>
                                         </StackPanel>
 
                                         <!-- File Name & Source URL -->
@@ -331,6 +452,12 @@
                                                 <TextBlock Text="{x:Bind EtaFormatted, Mode=OneWay}" FontSize="10" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Right" />
                                             </Grid>
                                         </StackPanel>
+
+                                        <!-- Added Date / Time -->
+                                        <StackPanel Grid.Column="6" VerticalAlignment="Center" Spacing="1" Padding="4,0,0,0" ToolTipService.ToolTip="{x:Bind CreatedDateTooltip, Mode=OneWay}">
+                                            <TextBlock Text="{x:Bind CreatedDateFormatted, Mode=OneWay}" FontSize="10" FontWeight="Medium" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            <TextBlock Text="{x:Bind CreatedTimeFormatted, Mode=OneWay}" FontSize="10" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                        </StackPanel>
                                     </Grid>
                                 </Border>
                             </DataTemplate>
@@ -344,9 +471,18 @@
                         VerticalAlignment="Center"
                         Spacing="12"
                         Visibility="{x:Bind ViewModel.HasNoTasks, Mode=OneWay}">
-                        <FontIcon Glyph="&#xE896;" FontSize="48" Foreground="{ThemeResource TextFillColorTertiaryBrush}" HorizontalAlignment="Center" />
-                        <TextBlock Text="Nessun download presente" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" HorizontalAlignment="Center" />
-                        <TextBlock Text="Fai clic su 'Nuovo Download' o incolla un URL per iniziare a scaricare." FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" />
+                        <Border
+                            Width="64"
+                            Height="64"
+                            CornerRadius="32"
+                            Background="{ThemeResource BrandSoftFillBrush}"
+                            BorderBrush="{ThemeResource BrandSoftBorderBrush}"
+                            BorderThickness="1"
+                            HorizontalAlignment="Center">
+                            <FontIcon Glyph="&#xE896;" FontSize="28" Foreground="{ThemeResource BrandAccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <TextBlock Text="{x:Bind ViewModel.L.EmptyTitle, Mode=OneWay}" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" HorizontalAlignment="Center" />
+                        <TextBlock Text="{x:Bind ViewModel.L.EmptySubtitle, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" />
                     </StackPanel>
                 </Grid>
 
@@ -362,34 +498,46 @@
 
                     <!-- Page Header -->
                     <StackPanel Grid.Row="0" Spacing="4">
-                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                            <FontIcon Glyph="&#xE839;" FontSize="20" Foreground="#3B82F6" />
-                            <TextBlock Text="Monitoraggio Schede di Rete (Multi-NIC)" FontSize="20" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                            <Border
+                                Width="34"
+                                Height="34"
+                                CornerRadius="8"
+                                Background="{ThemeResource BrandSoftFillBrush}"
+                                BorderBrush="{ThemeResource BrandSoftBorderBrush}"
+                                BorderThickness="1"
+                                VerticalAlignment="Center">
+                                <FontIcon Glyph="&#xE839;" FontSize="16" Foreground="{ThemeResource BrandAccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <TextBlock Text="{x:Bind ViewModel.L.NetworkTitle, Mode=OneWay}" FontSize="20" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" />
                         </StackPanel>
-                        <TextBlock Text="Visualizza lo stato e controlla le interfacce fisiche e virtuali aggregate nel pool di download resiliente." FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock Text="{x:Bind ViewModel.L.NetworkSubtitle, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     </StackPanel>
 
                     <!-- Aggregate Network Stats Card -->
-                    <Border Grid.Row="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="18,14,18,14">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Grid.Column="0" Spacing="2">
-                                <TextBlock Text="Velocità Download Aggregata" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <TextBlock Text="{x:Bind ViewModel.AggregateDownloadSpeed, Mode=OneWay}" FontSize="18" FontWeight="SemiBold" Foreground="#3B82F6" />
-                            </StackPanel>
-                            <StackPanel Grid.Column="1" Spacing="2">
-                                <TextBlock Text="Velocità Upload Aggregata" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <TextBlock Text="{x:Bind ViewModel.AggregateUploadSpeed, Mode=OneWay}" FontSize="18" FontWeight="SemiBold" Foreground="#10B981" />
-                            </StackPanel>
-                            <StackPanel Grid.Column="2" Spacing="2">
-                                <TextBlock Text="Protezione VPN Shield" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <TextBlock Text="{x:Bind ViewModel.VpnShieldStatusText, Mode=OneWay}" FontSize="14" FontWeight="SemiBold" Foreground="#10B981" />
-                            </StackPanel>
-                        </Grid>
+                    <Border Grid.Row="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="0">
+                        <StackPanel>
+                            <Border Height="3" CornerRadius="8,8,0,0" Background="{ThemeResource BrandGradientBrush}" />
+                            <Grid Padding="18,14,18,14">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Spacing="2">
+                                    <TextBlock Text="{x:Bind ViewModel.L.NetAggregateDl, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock Text="{x:Bind ViewModel.AggregateDownloadSpeed, Mode=OneWay}" FontSize="18" FontWeight="SemiBold" Foreground="{ThemeResource BrandAccentBrush}" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Spacing="2">
+                                    <TextBlock Text="{x:Bind ViewModel.L.NetAggregateUl, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock Text="{x:Bind ViewModel.AggregateUploadSpeed, Mode=OneWay}" FontSize="18" FontWeight="SemiBold" Foreground="{ThemeResource SuccessAccentBrush}" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="2" Spacing="2">
+                                    <TextBlock Text="{x:Bind ViewModel.L.NetVpnProtection, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock Text="{x:Bind ViewModel.VpnShieldStatusText, Mode=OneWay}" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource SuccessAccentBrush}" />
+                                </StackPanel>
+                            </Grid>
+                        </StackPanel>
                     </Border>
 
                     <!-- Adapters List -->
@@ -444,7 +592,7 @@
                                         <!-- Enable/Disable Switch -->
                                         <ToggleSwitch
                                             Grid.Column="2"
-                                            Header="Incluso nel pool"
+                                            Header="{x:Bind services:LocalizationService.Instance.NetIncludedInPool, Mode=OneWay}"
                                             IsOn="{x:Bind IsEnabled, Mode=TwoWay}"
                                             Toggled="OnAdapterToggleSwitch_Toggled"
                                             Margin="16,0,0,0"
@@ -463,36 +611,49 @@
                     <StackPanel MaxWidth="800" HorizontalAlignment="Left" Spacing="18">
                         <!-- Page Header -->
                         <StackPanel Spacing="4">
-                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                <FontIcon Glyph="&#xE713;" FontSize="20" Foreground="#3B82F6" />
-                                <TextBlock Text="Impostazioni di Getly" FontSize="20" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                <Border
+                                    Width="34"
+                                    Height="34"
+                                    CornerRadius="8"
+                                    Background="{ThemeResource BrandSoftFillBrush}"
+                                    BorderBrush="{ThemeResource BrandSoftBorderBrush}"
+                                    BorderThickness="1"
+                                    VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE713;" FontSize="16" Foreground="{ThemeResource BrandAccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <TextBlock Text="{x:Bind ViewModel.L.SettingsTitle, Mode=OneWay}" FontSize="20" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" />
                             </StackPanel>
-                            <TextBlock Text="Configura cartelle di destinazione, limiti di trasferimento e integrazione di sistema." FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock Text="{x:Bind ViewModel.L.SettingsSubtitle, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </StackPanel>
 
                         <!-- Storage Card -->
                         <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="18,14,18,14">
                             <StackPanel Spacing="14">
-                                <TextBlock Text="Download &amp; Percorsi" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xE896;" FontSize="15" Foreground="{ThemeResource BrandAccentBrush}" VerticalAlignment="Center" />
+                                    <TextBlock Text="{x:Bind ViewModel.L.CardStorageTitle, Mode=OneWay}" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                                </StackPanel>
 
                                 <StackPanel Spacing="6">
-                                    <TextBlock Text="Cartella predefinita per i download" FontSize="12" FontWeight="Medium" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock Text="{x:Bind ViewModel.L.DefaultDownloadDirLabel, Mode=OneWay}" FontSize="12" FontWeight="Medium" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                     <Grid ColumnSpacing="8">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBox Grid.Column="0" Text="{x:Bind ViewModel.DefaultDownloadDir, Mode=TwoWay}" VerticalAlignment="Center" />
-                                        <Button Grid.Column="1" Content="Sfoglia..." Click="OnBrowseDownloadDirClick" VerticalAlignment="Center" />
-                                        <Button Grid.Column="2" Content="Apri cartella" Click="OnOpenDownloadDirClick" VerticalAlignment="Center" />
+                                        <TextBox Grid.Column="0" AutomationProperties.AutomationId="TxtDefaultDownloadDir" Text="{x:Bind ViewModel.DefaultDownloadDir, Mode=TwoWay}" VerticalAlignment="Center" />
+                                        <Button Grid.Column="1" AutomationProperties.AutomationId="BtnBrowseDownloadDir" Content="{x:Bind ViewModel.L.BtnBrowse, Mode=OneWay}" Click="OnBrowseDownloadDirClick" VerticalAlignment="Center" />
+                                        <Button Grid.Column="2" AutomationProperties.AutomationId="BtnOpenDownloadDir" Content="{x:Bind ViewModel.L.BtnOpenFolder, Mode=OneWay}" Click="OnOpenDownloadDirClick" VerticalAlignment="Center" />
                                     </Grid>
                                 </StackPanel>
 
                                 <StackPanel Spacing="6">
-                                    <TextBlock Text="Connessioni concorrenti per file (Chunk)" FontSize="12" FontWeight="Medium" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock Text="{x:Bind ViewModel.L.ConcurrentChunksLabel, Mode=OneWay}" FontSize="12" FontWeight="Medium" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                     <StackPanel Orientation="Horizontal" Spacing="12">
                                         <NumberBox
+                                            AutomationProperties.AutomationId="NumMaxConnections"
                                             Value="{x:Bind ViewModel.MaxConcurrentConnections, Mode=TwoWay}"
                                             Minimum="1"
                                             Maximum="32"
@@ -500,20 +661,22 @@
                                             SmallChange="1"
                                             LargeChange="4"
                                             Width="140" />
-                                        <TextBlock Text="Numero di stream TCP paralleli utilizzati per scaricare ciascun file segmentato." FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                        <TextBlock Text="{x:Bind ViewModel.L.ConcurrentChunksDesc, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </StackPanel>
 
                                 <Border Height="1" Background="{ThemeResource CardStrokeColorDefaultBrush}" />
 
                                 <ToggleSwitch
-                                    Header="Richiedi conferma prima di avviare il download (WaitingConfirmation)"
+                                    AutomationProperties.AutomationId="TglRequireConfirmation"
+                                    Header="{x:Bind ViewModel.L.ToggleRequireConfirm, Mode=OneWay}"
                                     IsOn="{x:Bind ViewModel.RequireConfirmation, Mode=TwoWay}" />
 
                                 <StackPanel Spacing="6">
-                                    <TextBlock Text="Soglia dimensione per richiesta conferma (MB)" FontSize="12" FontWeight="Medium" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock Text="{x:Bind ViewModel.L.ConfirmThresholdLabel, Mode=OneWay}" FontSize="12" FontWeight="Medium" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                     <StackPanel Orientation="Horizontal" Spacing="12">
                                         <NumberBox
+                                            AutomationProperties.AutomationId="NumConfirmThreshold"
                                             Value="{x:Bind ViewModel.ConfirmationThresholdMB, Mode=TwoWay}"
                                             Minimum="0"
                                             Maximum="100000"
@@ -521,14 +684,15 @@
                                             SmallChange="10"
                                             LargeChange="100"
                                             Width="160" />
-                                        <TextBlock Text="I download superiori a questa soglia richiederanno conferma manuale." FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                        <TextBlock Text="{x:Bind ViewModel.L.ConfirmThresholdDesc, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </StackPanel>
 
                                 <Border Height="1" Background="{ThemeResource CardStrokeColorDefaultBrush}" />
 
                                 <ToggleSwitch
-                                    Header="Smista automaticamente i download in sottocartelle per categoria (Video, Compressi, Documenti, ecc.)"
+                                    AutomationProperties.AutomationId="TglAutoCategorize"
+                                    Header="{x:Bind ViewModel.L.ToggleAutoCategorize, Mode=OneWay}"
                                     IsOn="{x:Bind ViewModel.AutoCategorize, Mode=TwoWay}" />
                             </StackPanel>
                         </Border>
@@ -536,52 +700,222 @@
                         <!-- Bandwidth & VPN Shield Card -->
                         <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="18,14,18,14">
                             <StackPanel Spacing="14">
-                                <TextBlock Text="Banda e Sicurezza di Rete" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xE72E;" FontSize="15" Foreground="{ThemeResource SuccessAccentBrush}" VerticalAlignment="Center" />
+                                    <TextBlock Text="{x:Bind ViewModel.L.CardNetworkSecurityTitle, Mode=OneWay}" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                                </StackPanel>
 
                                 <StackPanel Spacing="6">
-                                    <TextBlock Text="Limitatore velocità globale (KB/s, 0 = Illimitata)" FontSize="12" FontWeight="Medium" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock Text="{x:Bind ViewModel.L.SpeedLimitLabel, Mode=OneWay}" FontSize="12" FontWeight="Medium" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                     <StackPanel Orientation="Horizontal" Spacing="12">
                                         <NumberBox
                                             x:Name="SpeedLimitNumberBox"
-                                            Value="0"
+                                            AutomationProperties.AutomationId="NumSpeedLimit"
+                                            Value="{x:Bind ViewModel.GlobalSpeedLimitKBps, Mode=TwoWay}"
                                             Minimum="0"
                                             Maximum="1000000"
                                             SpinButtonPlacementMode="Inline"
                                             SmallChange="50"
                                             LargeChange="500"
                                             Width="160" />
-                                        <TextBlock Text="KB/s (imposta 0 per sfruttare la massima banda di rete disponibile)." FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                        <TextBlock Text="{x:Bind ViewModel.L.SpeedLimitDesc, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </StackPanel>
 
                                 <Border Height="1" Background="{ThemeResource CardStrokeColorDefaultBrush}" />
 
                                 <ToggleSwitch
-                                    Header="Protezione automatica VPN Shield (Kill-Switch per VPN)"
+                                    AutomationProperties.AutomationId="TglVpnShield"
+                                    Header="{x:Bind ViewModel.L.ToggleVpnShield, Mode=OneWay}"
                                     IsOn="{x:Bind ViewModel.VpnShieldActive, Mode=TwoWay}" />
 
                                 <Border Height="1" Background="{ThemeResource CardStrokeColorDefaultBrush}" />
 
                                 <ToggleSwitch
-                                    Header="Avviso di sicurezza per Torrent senza VPN"
+                                    AutomationProperties.AutomationId="TglWarnTorrentNoVpn"
+                                    Header="{x:Bind ViewModel.L.ToggleWarnTorrentNoVpn, Mode=OneWay}"
                                     IsOn="{x:Bind ViewModel.WarnOnTorrentWithoutVpn, Mode=TwoWay}" />
-                                <TextBlock Text="Mostra un avviso di sicurezza prima di negoziare o aggiungere download Torrent o Magnet se non è connessa una VPN attiva, per proteggere il tuo indirizzo IP pubblico." FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                <TextBlock Text="{x:Bind ViewModel.L.WarnTorrentNoVpnDesc, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
 
                         <!-- Appearance & Theme Card -->
                         <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="18,14,18,14">
                             <StackPanel Spacing="14">
-                                <TextBlock Text="Aspetto &amp; Tema" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xE790;" FontSize="15" Foreground="{ThemeResource PurpleAccentBrush}" VerticalAlignment="Center" />
+                                    <TextBlock Text="{x:Bind ViewModel.L.CardAppearanceTitle, Mode=OneWay}" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                                </StackPanel>
 
-                                <StackPanel Spacing="6">
-                                    <TextBlock Text="Tema dell'applicazione" FontSize="12" FontWeight="Medium" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                    <ComboBox x:Name="ThemeModeComboBox" Width="240" SelectionChanged="ThemeModeComboBox_SelectionChanged">
-                                        <ComboBoxItem Content="Segui sistema" Tag="System" />
-                                        <ComboBoxItem Content="Tema Scuro (Dark)" Tag="Dark" />
-                                        <ComboBoxItem Content="Tema Chiaro (Light)" Tag="Light" />
-                                    </ComboBox>
-                                    <TextBlock Text="Scegli se sincronizzare il tema con le impostazioni di Windows oppure forzare il tema Scuro o Chiaro." FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                <Grid ColumnSpacing="20">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <StackPanel Grid.Column="0" Spacing="6">
+                                        <TextBlock Text="{x:Bind ViewModel.L.AppThemeLabel, Mode=OneWay}" FontSize="12" FontWeight="Medium" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <ComboBox x:Name="ThemeModeComboBox" AutomationProperties.AutomationId="CmbThemeMode" Width="220" SelectionChanged="ThemeModeComboBox_SelectionChanged">
+                                            <ComboBoxItem Content="{x:Bind ViewModel.L.ThemeSystemLabel, Mode=OneWay}" Tag="System" />
+                                            <ComboBoxItem Content="{x:Bind ViewModel.L.ThemeDarkLabel, Mode=OneWay}" Tag="Dark" />
+                                            <ComboBoxItem Content="{x:Bind ViewModel.L.ThemeLightLabel, Mode=OneWay}" Tag="Light" />
+                                        </ComboBox>
+                                        <TextBlock Text="{x:Bind ViewModel.L.AppThemeDesc, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" MaxWidth="340" />
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Column="1" Spacing="6">
+                                        <TextBlock Text="{x:Bind ViewModel.L.AppLanguageLabel, Mode=OneWay}" FontSize="12" FontWeight="Medium" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <ComboBox x:Name="LanguageComboBox" AutomationProperties.AutomationId="CmbLanguage" Width="200" SelectionChanged="LanguageComboBox_SelectionChanged">
+                                            <ComboBoxItem Content="Italiano" Tag="it" />
+                                            <ComboBoxItem Content="English" Tag="en" />
+                                        </ComboBox>
+                                        <TextBlock Text="{x:Bind ViewModel.L.AppLanguageDesc, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <Border Height="1" Background="{ThemeResource CardStrokeColorDefaultBrush}" />
+
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="{x:Bind ViewModel.L.AccentColorLabel, Mode=OneWay}" FontSize="12" FontWeight="Medium" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Button
+                                            x:Name="BtnAccentOcean"
+                                            AutomationProperties.AutomationId="BtnAccentOcean"
+                                            AutomationProperties.Name="{x:Bind ViewModel.L.AccentOcean, Mode=OneWay}"
+                                            Tag="Ocean"
+                                            Click="OnAccentPaletteClick"
+                                            CornerRadius="8"
+                                            Padding="10,7,12,7"
+                                            Background="{ThemeResource LayerFillColorDefaultBrush}"
+                                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                            BorderThickness="1">
+                                            <StackPanel Orientation="Horizontal" Spacing="7">
+                                                <Border Width="14" Height="14" CornerRadius="7" BorderBrush="#40FFFFFF" BorderThickness="1">
+                                                    <Border.Background>
+                                                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                                            <GradientStop Color="#FF2563EB" Offset="0" />
+                                                            <GradientStop Color="#FF06B6D4" Offset="1" />
+                                                        </LinearGradientBrush>
+                                                    </Border.Background>
+                                                </Border>
+                                                <TextBlock Text="{x:Bind ViewModel.L.AccentOcean, Mode=OneWay}" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+
+                                        <Button
+                                            x:Name="BtnAccentIndigo"
+                                            AutomationProperties.AutomationId="BtnAccentIndigo"
+                                            AutomationProperties.Name="{x:Bind ViewModel.L.AccentIndigo, Mode=OneWay}"
+                                            Tag="Indigo"
+                                            Click="OnAccentPaletteClick"
+                                            CornerRadius="8"
+                                            Padding="10,7,12,7"
+                                            Background="{ThemeResource LayerFillColorDefaultBrush}"
+                                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                            BorderThickness="1">
+                                            <StackPanel Orientation="Horizontal" Spacing="7">
+                                                <Border Width="14" Height="14" CornerRadius="7" BorderBrush="#40FFFFFF" BorderThickness="1">
+                                                    <Border.Background>
+                                                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                                            <GradientStop Color="#FF4F46E5" Offset="0" />
+                                                            <GradientStop Color="#FF9333EA" Offset="1" />
+                                                        </LinearGradientBrush>
+                                                    </Border.Background>
+                                                </Border>
+                                                <TextBlock Text="{x:Bind ViewModel.L.AccentIndigo, Mode=OneWay}" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+
+                                        <Button
+                                            x:Name="BtnAccentEmerald"
+                                            AutomationProperties.AutomationId="BtnAccentEmerald"
+                                            AutomationProperties.Name="{x:Bind ViewModel.L.AccentEmerald, Mode=OneWay}"
+                                            Tag="Emerald"
+                                            Click="OnAccentPaletteClick"
+                                            CornerRadius="8"
+                                            Padding="10,7,12,7"
+                                            Background="{ThemeResource LayerFillColorDefaultBrush}"
+                                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                            BorderThickness="1">
+                                            <StackPanel Orientation="Horizontal" Spacing="7">
+                                                <Border Width="14" Height="14" CornerRadius="7" BorderBrush="#40FFFFFF" BorderThickness="1">
+                                                    <Border.Background>
+                                                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                                            <GradientStop Color="#FF059669" Offset="0" />
+                                                            <GradientStop Color="#FF14B8A6" Offset="1" />
+                                                        </LinearGradientBrush>
+                                                    </Border.Background>
+                                                </Border>
+                                                <TextBlock Text="{x:Bind ViewModel.L.AccentEmerald, Mode=OneWay}" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+
+                                        <Button
+                                            x:Name="BtnAccentAmber"
+                                            AutomationProperties.AutomationId="BtnAccentAmber"
+                                            AutomationProperties.Name="{x:Bind ViewModel.L.AccentAmber, Mode=OneWay}"
+                                            Tag="Amber"
+                                            Click="OnAccentPaletteClick"
+                                            CornerRadius="8"
+                                            Padding="10,7,12,7"
+                                            Background="{ThemeResource LayerFillColorDefaultBrush}"
+                                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                            BorderThickness="1">
+                                            <StackPanel Orientation="Horizontal" Spacing="7">
+                                                <Border Width="14" Height="14" CornerRadius="7" BorderBrush="#40FFFFFF" BorderThickness="1">
+                                                    <Border.Background>
+                                                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                                            <GradientStop Color="#FFD97706" Offset="0" />
+                                                            <GradientStop Color="#FFF97316" Offset="1" />
+                                                        </LinearGradientBrush>
+                                                    </Border.Background>
+                                                </Border>
+                                                <TextBlock Text="{x:Bind ViewModel.L.AccentAmber, Mode=OneWay}" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+
+                                        <Button
+                                            x:Name="BtnAccentRose"
+                                            AutomationProperties.AutomationId="BtnAccentRose"
+                                            AutomationProperties.Name="{x:Bind ViewModel.L.AccentRose, Mode=OneWay}"
+                                            Tag="Rose"
+                                            Click="OnAccentPaletteClick"
+                                            CornerRadius="8"
+                                            Padding="10,7,12,7"
+                                            Background="{ThemeResource LayerFillColorDefaultBrush}"
+                                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                            BorderThickness="1">
+                                            <StackPanel Orientation="Horizontal" Spacing="7">
+                                                <Border Width="14" Height="14" CornerRadius="7" BorderBrush="#40FFFFFF" BorderThickness="1">
+                                                    <Border.Background>
+                                                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                                            <GradientStop Color="#FFE11D48" Offset="0" />
+                                                            <GradientStop Color="#FFEC4899" Offset="1" />
+                                                        </LinearGradientBrush>
+                                                    </Border.Background>
+                                                </Border>
+                                                <TextBlock Text="{x:Bind ViewModel.L.AccentRose, Mode=OneWay}" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+
+                                        <Button
+                                            x:Name="BtnAccentSystem"
+                                            AutomationProperties.AutomationId="BtnAccentSystem"
+                                            AutomationProperties.Name="{x:Bind ViewModel.L.AccentSystem, Mode=OneWay}"
+                                            Tag="System"
+                                            Click="OnAccentPaletteClick"
+                                            CornerRadius="8"
+                                            Padding="10,7,12,7"
+                                            Background="{ThemeResource LayerFillColorDefaultBrush}"
+                                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                            BorderThickness="1">
+                                            <StackPanel Orientation="Horizontal" Spacing="7">
+                                                <Border x:Name="SystemAccentPreviewBorder" Width="14" Height="14" CornerRadius="7" Background="#FF0078D4" BorderBrush="#40FFFFFF" BorderThickness="1" />
+                                                <TextBlock Text="{x:Bind ViewModel.L.AccentSystem, Mode=OneWay}" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+                                    </StackPanel>
+                                    <TextBlock Text="{x:Bind ViewModel.L.AccentColorDesc, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                                 </StackPanel>
                             </StackPanel>
                         </Border>
@@ -590,29 +924,31 @@
                         <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="18,14,18,14">
                             <StackPanel Spacing="14">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <FontIcon Glyph="&#xE71B;" FontSize="16" Foreground="#3B82F6" VerticalAlignment="Center" />
-                                    <TextBlock Text="Estensione Browser &amp; Sniffer Flussi" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                                    <FontIcon Glyph="&#xE71B;" FontSize="15" Foreground="{ThemeResource CyanAccentBrush}" VerticalAlignment="Center" />
+                                    <TextBlock Text="{x:Bind ViewModel.L.CardExtensionTitle, Mode=OneWay}" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" />
                                 </StackPanel>
 
-                                <TextBlock Text="Installa l'estensione Getly nel tuo browser per intercettare automaticamente i download dal web, catturare video protetti HLS/m3u8 e musica/audio in riproduzione con un click." FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                <TextBlock Text="{x:Bind ViewModel.L.CardExtensionDesc, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
 
                                 <StackPanel Orientation="Horizontal" Spacing="12">
                                     <Button
+                                        AutomationProperties.AutomationId="BtnInstallExtension"
                                         Style="{StaticResource AccentButtonStyle}"
                                         Click="OnInstallExtensionClick"
                                         Padding="16,8,16,8">
                                         <StackPanel Orientation="Horizontal" Spacing="8">
                                             <FontIcon Glyph="&#xE774;" FontSize="14" />
-                                            <TextBlock Text="Installa nel Browser Predefinito" />
+                                            <TextBlock Text="{x:Bind ViewModel.L.BtnInstallExtension, Mode=OneWay}" />
                                         </StackPanel>
                                     </Button>
 
                                     <Button
+                                        AutomationProperties.AutomationId="BtnOpenExtensionFolder"
                                         Click="OnOpenExtensionFolderClick"
                                         Padding="14,8,14,8">
                                         <StackPanel Orientation="Horizontal" Spacing="6">
                                             <FontIcon Glyph="&#xED25;" FontSize="14" />
-                                            <TextBlock Text="Apri Cartella Estensione" />
+                                            <TextBlock Text="{x:Bind ViewModel.L.BtnOpenExtensionFolder, Mode=OneWay}" />
                                         </StackPanel>
                                     </Button>
                                 </StackPanel>
@@ -622,30 +958,37 @@
                         <!-- System Card -->
                         <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="18,14,18,14">
                             <StackPanel Spacing="14">
-                                <TextBlock Text="Integrazione con Windows" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xE770;" FontSize="15" Foreground="{ThemeResource InfoAccentBrush}" VerticalAlignment="Center" />
+                                    <TextBlock Text="{x:Bind ViewModel.L.CardSystemTitle, Mode=OneWay}" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                                </StackPanel>
 
                                 <ToggleSwitch
-                                    Header="Avvia Getly all'avvio del sistema"
+                                    AutomationProperties.AutomationId="TglAutostart"
+                                    Header="{x:Bind ViewModel.L.ToggleAutostart, Mode=OneWay}"
                                     IsOn="{x:Bind ViewModel.AutostartEnabled, Mode=TwoWay}" />
 
                                 <Border Height="1" Background="{ThemeResource CardStrokeColorDefaultBrush}" />
 
                                 <ToggleSwitch
-                                    Header="Mostra finestra mini galleggiante durante i download in background"
+                                    AutomationProperties.AutomationId="TglFloatingWindow"
+                                    Header="{x:Bind ViewModel.L.ToggleFloatingWindow, Mode=OneWay}"
                                     IsOn="{x:Bind ViewModel.EnableFloatingWindow, Mode=TwoWay}" />
 
                                 <Border Height="1" Background="{ThemeResource CardStrokeColorDefaultBrush}" />
 
                                 <ToggleSwitch
-                                    Header="Minimizza nella System Tray alla chiusura ('X')"
+                                    AutomationProperties.AutomationId="TglMinimizeToTray"
+                                    Header="{x:Bind ViewModel.L.ToggleMinimizeToTray, Mode=OneWay}"
                                     IsOn="{x:Bind ViewModel.MinimizeToTrayOnClose, Mode=TwoWay}" />
                             </StackPanel>
                         </Border>
 
                         <!-- Apply Button -->
                         <Button
+                            AutomationProperties.AutomationId="BtnApplySettings"
                             Style="{StaticResource AccentButtonStyle}"
-                            Content="Applica Impostazioni"
+                            Content="{x:Bind ViewModel.L.BtnApplySettings, Mode=OneWay}"
                             Click="OnApplySettingsClick"
                             Padding="20,10,20,10" />
                     </StackPanel>
@@ -665,15 +1008,15 @@
                 <!-- Left: Aggregate Throughput -->
                 <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="16" VerticalAlignment="Center">
                     <StackPanel Orientation="Horizontal" Spacing="4">
-                        <TextBlock Text="⬇ DL:" FontSize="11" Foreground="#60A5FA" FontWeight="SemiBold" />
+                        <TextBlock Text="⬇ DL:" FontSize="11" Foreground="{ThemeResource BrandAccentBrush}" FontWeight="SemiBold" />
                         <TextBlock Text="{x:Bind ViewModel.AggregateDownloadSpeed, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" Spacing="4">
-                        <TextBlock Text="⬆ UL:" FontSize="11" Foreground="#34D399" FontWeight="SemiBold" />
+                        <TextBlock Text="⬆ UL:" FontSize="11" Foreground="{ThemeResource SuccessAccentBrush}" FontWeight="SemiBold" />
                         <TextBlock Text="{x:Bind ViewModel.AggregateUploadSpeed, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" Spacing="4">
-                        <TextBlock Text="Totale:" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock Text="{x:Bind ViewModel.L.StatusTotalLabel, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         <TextBlock Text="{x:Bind ViewModel.TotalDownloaded, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
                     </StackPanel>
                 </StackPanel>
@@ -683,15 +1026,15 @@
 
                 <!-- Right: VPN Shield & Connection Status -->
                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                    <Border Background="#1010B981" BorderBrush="#10B981" BorderThickness="1" CornerRadius="4" Padding="6,2,6,2">
+                    <Border Background="{ThemeResource SuccessSoftFillBrush}" BorderBrush="{ThemeResource SuccessSoftBorderBrush}" BorderThickness="1" CornerRadius="4" Padding="6,2,6,2">
                         <StackPanel Orientation="Horizontal" Spacing="4">
-                            <FontIcon Glyph="&#xE72E;" FontSize="10" Foreground="#10B981" />
-                            <TextBlock Text="{x:Bind ViewModel.VpnShieldStatusText, Mode=OneWay}" FontSize="10" Foreground="#10B981" FontWeight="Medium" />
+                            <FontIcon Glyph="&#xE72E;" FontSize="10" Foreground="{ThemeResource SuccessAccentBrush}" />
+                            <TextBlock Text="{x:Bind ViewModel.VpnShieldStatusText, Mode=OneWay}" FontSize="10" Foreground="{ThemeResource SuccessAccentBrush}" FontWeight="Medium" />
                         </StackPanel>
                     </Border>
 
-                    <Border Background="#153B82F6" CornerRadius="4" Padding="6,2,6,2">
-                        <TextBlock Text="{x:Bind ViewModel.StatusMessage, Mode=OneWay}" FontSize="10" Foreground="#93C5FD" />
+                    <Border Background="{ThemeResource BrandSoftFillBrush}" BorderBrush="{ThemeResource BrandSoftBorderBrush}" BorderThickness="1" CornerRadius="4" Padding="6,2,6,2">
+                        <TextBlock AutomationProperties.AutomationId="TxtStatusMessage" Text="{x:Bind ViewModel.StatusMessage, Mode=OneWay}" FontSize="10" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                     </Border>
                 </StackPanel>
             </Grid>

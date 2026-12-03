@@ -31,10 +31,12 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "autostart"; Description: "Avvia Getly all'accesso di Windows (ridotto a icona)"; GroupDescription: "Impostazioni di Avvio:"
 
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\extension"
+
 [Files]
 Source: "dist\Getly\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "assets\app_icon.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
-Source: "extensions\chrome\*"; DestDir: "{app}\extension"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\assets\app_icon.ico"

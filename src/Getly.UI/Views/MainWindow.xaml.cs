@@ -129,7 +129,9 @@ public sealed partial class MainWindow : Window
 
         // 1. Integrated Titlebar & Theme (Full Mica / Fluent TitleBar)
         ExtendsContentIntoTitleBar = true;
+        ApplyAccentPalette(ViewModel.AccentPalette, refreshTree: false);
         ApplyTheme(ViewModel.AppTheme);
+        ApplyLanguage(ViewModel.AppLanguage);
         SetTitleBar(TitleDragArea);
 
         if (this.Content is FrameworkElement rootElem)
@@ -137,6 +139,7 @@ public sealed partial class MainWindow : Window
             rootElem.ActualThemeChanged += (s, e) =>
             {
                 UpdateTitleBarColors(rootElem.ActualTheme);
+                UpdateAccentSwatchVisuals(ViewModel.AccentPalette);
                 _floatingWindow?.SetTheme(rootElem.ActualTheme);
             };
         }
@@ -181,6 +184,15 @@ public sealed partial class MainWindow : Window
         {
             _trayManager.RemoveTrayIcon();
         }
+    }
+
+    public void RestoreAndActivate()
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            _trayManager.RestoreWindow();
+            this.Activate();
+        });
     }
 
     private void SetAppIcon()
@@ -236,6 +248,7 @@ public sealed partial class MainWindow : Window
         {
             root.RequestedTheme = requestedTheme;
             UpdateTitleBarColors(root.ActualTheme);
+            UpdateAccentSwatchVisuals(ViewModel.AccentPalette);
             _floatingWindow?.SetTheme(root.ActualTheme);
         }
 
@@ -250,6 +263,565 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private sealed record AccentPaletteSpec(
+        string Key,
+        Windows.UI.Color SystemAccent,
+        Windows.UI.Color SystemLight1,
+        Windows.UI.Color SystemLight2,
+        Windows.UI.Color SystemLight3,
+        Windows.UI.Color SystemDark1,
+        Windows.UI.Color SystemDark2,
+        Windows.UI.Color SystemDark3,
+        Windows.UI.Color LightAccentFillDefault,
+        Windows.UI.Color LightAccentFillSecondary,
+        Windows.UI.Color LightAccentFillTertiary,
+        Windows.UI.Color LightAccentTextPrimary,
+        Windows.UI.Color LightAccentTextSecondary,
+        Windows.UI.Color LightAccentTextTertiary,
+        Windows.UI.Color LightBrand,
+        Windows.UI.Color LightSecondary,
+        Windows.UI.Color LightSoftFill,
+        Windows.UI.Color LightSoftBorder,
+        Windows.UI.Color LightHeaderSurface,
+        Windows.UI.Color LightGradientStart,
+        Windows.UI.Color LightGradientEnd,
+        Windows.UI.Color DarkAccentFillDefault,
+        Windows.UI.Color DarkAccentFillSecondary,
+        Windows.UI.Color DarkAccentFillTertiary,
+        Windows.UI.Color DarkAccentTextPrimary,
+        Windows.UI.Color DarkAccentTextSecondary,
+        Windows.UI.Color DarkAccentTextTertiary,
+        Windows.UI.Color DarkBrand,
+        Windows.UI.Color DarkSecondary,
+        Windows.UI.Color DarkSoftFill,
+        Windows.UI.Color DarkSoftBorder,
+        Windows.UI.Color DarkHeaderSurface,
+        Windows.UI.Color DarkGradientStart,
+        Windows.UI.Color DarkGradientEnd);
+
+    private static Windows.UI.Color HexColor(byte a, byte r, byte g, byte b) => Windows.UI.Color.FromArgb(a, r, g, b);
+
+    private static Windows.UI.Color WithAlpha(byte a, Windows.UI.Color c) => Windows.UI.Color.FromArgb(a, c.R, c.G, c.B);
+
+    private static Windows.UI.Color GetWindowsSystemAccentColor(out Windows.UI.Color light1, out Windows.UI.Color light2, out Windows.UI.Color light3,
+        out Windows.UI.Color dark1, out Windows.UI.Color dark2, out Windows.UI.Color dark3)
+    {
+        try
+        {
+            var ui = new Windows.UI.ViewManagement.UISettings();
+            var accent = ui.GetColorValue(Windows.UI.ViewManagement.UIColorType.Accent);
+            light1 = ui.GetColorValue(Windows.UI.ViewManagement.UIColorType.AccentLight1);
+            light2 = ui.GetColorValue(Windows.UI.ViewManagement.UIColorType.AccentLight2);
+            light3 = ui.GetColorValue(Windows.UI.ViewManagement.UIColorType.AccentLight3);
+            dark1 = ui.GetColorValue(Windows.UI.ViewManagement.UIColorType.AccentDark1);
+            dark2 = ui.GetColorValue(Windows.UI.ViewManagement.UIColorType.AccentDark2);
+            dark3 = ui.GetColorValue(Windows.UI.ViewManagement.UIColorType.AccentDark3);
+            return accent;
+        }
+        catch
+        {
+            light1 = HexColor(255, 56, 189, 248);
+            light2 = HexColor(255, 125, 211, 252);
+            light3 = HexColor(255, 186, 230, 253);
+            dark1 = HexColor(255, 3, 105, 161);
+            dark2 = HexColor(255, 7, 89, 133);
+            dark3 = HexColor(255, 12, 74, 110);
+            return HexColor(255, 2, 132, 199);
+        }
+    }
+
+    private static AccentPaletteSpec ResolveAccentPalette(string? paletteName)
+    {
+        if (string.Equals(paletteName, "Indigo", StringComparison.OrdinalIgnoreCase))
+        {
+            return new AccentPaletteSpec(
+                Key: "Indigo",
+                SystemAccent: HexColor(255, 99, 102, 241),
+                SystemLight1: HexColor(255, 129, 140, 248),
+                SystemLight2: HexColor(255, 165, 180, 252),
+                SystemLight3: HexColor(255, 199, 210, 254),
+                SystemDark1: HexColor(255, 79, 70, 229),
+                SystemDark2: HexColor(255, 67, 56, 202),
+                SystemDark3: HexColor(255, 55, 48, 163),
+                LightAccentFillDefault: HexColor(255, 79, 70, 229),
+                LightAccentFillSecondary: HexColor(255, 67, 56, 202),
+                LightAccentFillTertiary: HexColor(255, 55, 48, 163),
+                LightAccentTextPrimary: HexColor(255, 67, 56, 202),
+                LightAccentTextSecondary: HexColor(255, 79, 70, 229),
+                LightAccentTextTertiary: HexColor(255, 55, 48, 163),
+                LightBrand: HexColor(255, 79, 70, 229),
+                LightSecondary: HexColor(255, 124, 58, 237),
+                LightSoftFill: HexColor(20, 79, 70, 229),
+                LightSoftBorder: HexColor(64, 79, 70, 229),
+                LightHeaderSurface: HexColor(15, 79, 70, 229),
+                LightGradientStart: HexColor(255, 79, 70, 229),
+                LightGradientEnd: HexColor(255, 147, 51, 234),
+                DarkAccentFillDefault: HexColor(255, 165, 180, 252),
+                DarkAccentFillSecondary: HexColor(255, 199, 210, 254),
+                DarkAccentFillTertiary: HexColor(255, 129, 140, 248),
+                DarkAccentTextPrimary: HexColor(255, 165, 180, 252),
+                DarkAccentTextSecondary: HexColor(255, 199, 210, 254),
+                DarkAccentTextTertiary: HexColor(255, 129, 140, 248),
+                DarkBrand: HexColor(255, 129, 140, 248),
+                DarkSecondary: HexColor(255, 192, 132, 252),
+                DarkSoftFill: HexColor(34, 129, 140, 248),
+                DarkSoftBorder: HexColor(77, 129, 140, 248),
+                DarkHeaderSurface: HexColor(22, 129, 140, 248),
+                DarkGradientStart: HexColor(255, 99, 102, 241),
+                DarkGradientEnd: HexColor(255, 168, 85, 247));
+        }
+
+        if (string.Equals(paletteName, "Emerald", StringComparison.OrdinalIgnoreCase))
+        {
+            return new AccentPaletteSpec(
+                Key: "Emerald",
+                SystemAccent: HexColor(255, 16, 185, 129),
+                SystemLight1: HexColor(255, 52, 211, 153),
+                SystemLight2: HexColor(255, 110, 231, 183),
+                SystemLight3: HexColor(255, 167, 243, 208),
+                SystemDark1: HexColor(255, 5, 150, 105),
+                SystemDark2: HexColor(255, 4, 120, 87),
+                SystemDark3: HexColor(255, 6, 95, 70),
+                LightAccentFillDefault: HexColor(255, 4, 120, 87),
+                LightAccentFillSecondary: HexColor(255, 5, 150, 105),
+                LightAccentFillTertiary: HexColor(255, 6, 95, 70),
+                LightAccentTextPrimary: HexColor(255, 4, 120, 87),
+                LightAccentTextSecondary: HexColor(255, 5, 150, 105),
+                LightAccentTextTertiary: HexColor(255, 6, 95, 70),
+                LightBrand: HexColor(255, 5, 150, 105),
+                LightSecondary: HexColor(255, 13, 148, 136),
+                LightSoftFill: HexColor(20, 5, 150, 105),
+                LightSoftBorder: HexColor(64, 5, 150, 105),
+                LightHeaderSurface: HexColor(15, 5, 150, 105),
+                LightGradientStart: HexColor(255, 5, 150, 105),
+                LightGradientEnd: HexColor(255, 20, 184, 166),
+                DarkAccentFillDefault: HexColor(255, 52, 211, 153),
+                DarkAccentFillSecondary: HexColor(255, 110, 231, 183),
+                DarkAccentFillTertiary: HexColor(255, 16, 185, 129),
+                DarkAccentTextPrimary: HexColor(255, 52, 211, 153),
+                DarkAccentTextSecondary: HexColor(255, 110, 231, 183),
+                DarkAccentTextTertiary: HexColor(255, 16, 185, 129),
+                DarkBrand: HexColor(255, 52, 211, 153),
+                DarkSecondary: HexColor(255, 45, 212, 191),
+                DarkSoftFill: HexColor(31, 52, 211, 153),
+                DarkSoftBorder: HexColor(77, 52, 211, 153),
+                DarkHeaderSurface: HexColor(20, 52, 211, 153),
+                DarkGradientStart: HexColor(255, 16, 185, 129),
+                DarkGradientEnd: HexColor(255, 20, 184, 166));
+        }
+
+        if (string.Equals(paletteName, "Amber", StringComparison.OrdinalIgnoreCase))
+        {
+            return new AccentPaletteSpec(
+                Key: "Amber",
+                SystemAccent: HexColor(255, 245, 158, 11),
+                SystemLight1: HexColor(255, 251, 191, 36),
+                SystemLight2: HexColor(255, 252, 211, 77),
+                SystemLight3: HexColor(255, 253, 230, 138),
+                SystemDark1: HexColor(255, 217, 119, 6),
+                SystemDark2: HexColor(255, 180, 83, 9),
+                SystemDark3: HexColor(255, 146, 64, 14),
+                LightAccentFillDefault: HexColor(255, 180, 83, 9),
+                LightAccentFillSecondary: HexColor(255, 217, 119, 6),
+                LightAccentFillTertiary: HexColor(255, 146, 64, 14),
+                LightAccentTextPrimary: HexColor(255, 180, 83, 9),
+                LightAccentTextSecondary: HexColor(255, 217, 119, 6),
+                LightAccentTextTertiary: HexColor(255, 146, 64, 14),
+                LightBrand: HexColor(255, 217, 119, 6),
+                LightSecondary: HexColor(255, 234, 88, 12),
+                LightSoftFill: HexColor(20, 217, 119, 6),
+                LightSoftBorder: HexColor(64, 217, 119, 6),
+                LightHeaderSurface: HexColor(15, 217, 119, 6),
+                LightGradientStart: HexColor(255, 217, 119, 6),
+                LightGradientEnd: HexColor(255, 249, 115, 22),
+                DarkAccentFillDefault: HexColor(255, 251, 191, 36),
+                DarkAccentFillSecondary: HexColor(255, 252, 211, 77),
+                DarkAccentFillTertiary: HexColor(255, 245, 158, 11),
+                DarkAccentTextPrimary: HexColor(255, 251, 191, 36),
+                DarkAccentTextSecondary: HexColor(255, 252, 211, 77),
+                DarkAccentTextTertiary: HexColor(255, 245, 158, 11),
+                DarkBrand: HexColor(255, 251, 191, 36),
+                DarkSecondary: HexColor(255, 251, 146, 60),
+                DarkSoftFill: HexColor(31, 251, 191, 36),
+                DarkSoftBorder: HexColor(77, 251, 191, 36),
+                DarkHeaderSurface: HexColor(20, 251, 191, 36),
+                DarkGradientStart: HexColor(255, 245, 158, 11),
+                DarkGradientEnd: HexColor(255, 251, 146, 60));
+        }
+
+        if (string.Equals(paletteName, "Rose", StringComparison.OrdinalIgnoreCase))
+        {
+            return new AccentPaletteSpec(
+                Key: "Rose",
+                SystemAccent: HexColor(255, 244, 63, 94),
+                SystemLight1: HexColor(255, 251, 113, 133),
+                SystemLight2: HexColor(255, 253, 164, 175),
+                SystemLight3: HexColor(255, 254, 205, 211),
+                SystemDark1: HexColor(255, 225, 29, 72),
+                SystemDark2: HexColor(255, 190, 18, 60),
+                SystemDark3: HexColor(255, 159, 18, 57),
+                LightAccentFillDefault: HexColor(255, 190, 18, 60),
+                LightAccentFillSecondary: HexColor(255, 225, 29, 72),
+                LightAccentFillTertiary: HexColor(255, 159, 18, 57),
+                LightAccentTextPrimary: HexColor(255, 190, 18, 60),
+                LightAccentTextSecondary: HexColor(255, 225, 29, 72),
+                LightAccentTextTertiary: HexColor(255, 159, 18, 57),
+                LightBrand: HexColor(255, 225, 29, 72),
+                LightSecondary: HexColor(255, 219, 39, 119),
+                LightSoftFill: HexColor(20, 225, 29, 72),
+                LightSoftBorder: HexColor(64, 225, 29, 72),
+                LightHeaderSurface: HexColor(15, 225, 29, 72),
+                LightGradientStart: HexColor(255, 225, 29, 72),
+                LightGradientEnd: HexColor(255, 236, 72, 153),
+                DarkAccentFillDefault: HexColor(255, 251, 113, 133),
+                DarkAccentFillSecondary: HexColor(255, 253, 164, 175),
+                DarkAccentFillTertiary: HexColor(255, 244, 63, 94),
+                DarkAccentTextPrimary: HexColor(255, 251, 113, 133),
+                DarkAccentTextSecondary: HexColor(255, 253, 164, 175),
+                DarkAccentTextTertiary: HexColor(255, 244, 63, 94),
+                DarkBrand: HexColor(255, 251, 113, 133),
+                DarkSecondary: HexColor(255, 244, 114, 182),
+                DarkSoftFill: HexColor(31, 251, 113, 133),
+                DarkSoftBorder: HexColor(77, 251, 113, 133),
+                DarkHeaderSurface: HexColor(20, 251, 113, 133),
+                DarkGradientStart: HexColor(255, 244, 63, 94),
+                DarkGradientEnd: HexColor(255, 236, 72, 153));
+        }
+
+        if (string.Equals(paletteName, "System", StringComparison.OrdinalIgnoreCase))
+        {
+            var accent = GetWindowsSystemAccentColor(out var l1, out var l2, out var l3, out var d1, out var d2, out var d3);
+            return new AccentPaletteSpec(
+                Key: "System",
+                SystemAccent: accent,
+                SystemLight1: l1,
+                SystemLight2: l2,
+                SystemLight3: l3,
+                SystemDark1: d1,
+                SystemDark2: d2,
+                SystemDark3: d3,
+                LightAccentFillDefault: d1,
+                LightAccentFillSecondary: accent,
+                LightAccentFillTertiary: d2,
+                LightAccentTextPrimary: d1,
+                LightAccentTextSecondary: accent,
+                LightAccentTextTertiary: d2,
+                LightBrand: accent,
+                LightSecondary: l1,
+                LightSoftFill: WithAlpha(20, accent),
+                LightSoftBorder: WithAlpha(64, accent),
+                LightHeaderSurface: WithAlpha(15, accent),
+                LightGradientStart: d1,
+                LightGradientEnd: l1,
+                DarkAccentFillDefault: l1,
+                DarkAccentFillSecondary: l2,
+                DarkAccentFillTertiary: accent,
+                DarkAccentTextPrimary: l1,
+                DarkAccentTextSecondary: l2,
+                DarkAccentTextTertiary: accent,
+                DarkBrand: l1,
+                DarkSecondary: l2,
+                DarkSoftFill: WithAlpha(31, l1),
+                DarkSoftBorder: WithAlpha(77, l1),
+                DarkHeaderSurface: WithAlpha(20, l1),
+                DarkGradientStart: accent,
+                DarkGradientEnd: l2);
+        }
+
+        // Default: Ocean (Blu elettrico / Ciano)
+        return new AccentPaletteSpec(
+            Key: "Ocean",
+            SystemAccent: HexColor(255, 2, 132, 199),
+            SystemLight1: HexColor(255, 56, 189, 248),
+            SystemLight2: HexColor(255, 125, 211, 252),
+            SystemLight3: HexColor(255, 186, 230, 253),
+            SystemDark1: HexColor(255, 3, 105, 161),
+            SystemDark2: HexColor(255, 7, 89, 133),
+            SystemDark3: HexColor(255, 12, 74, 110),
+            LightAccentFillDefault: HexColor(255, 3, 105, 161),
+            LightAccentFillSecondary: HexColor(255, 2, 132, 199),
+            LightAccentFillTertiary: HexColor(255, 7, 89, 133),
+            LightAccentTextPrimary: HexColor(255, 3, 105, 161),
+            LightAccentTextSecondary: HexColor(255, 2, 132, 199),
+            LightAccentTextTertiary: HexColor(255, 7, 89, 133),
+            LightBrand: HexColor(255, 2, 132, 199),
+            LightSecondary: HexColor(255, 8, 145, 178),
+            LightSoftFill: HexColor(20, 2, 132, 199),
+            LightSoftBorder: HexColor(64, 2, 132, 199),
+            LightHeaderSurface: HexColor(15, 2, 132, 199),
+            LightGradientStart: HexColor(255, 37, 99, 235),
+            LightGradientEnd: HexColor(255, 6, 182, 212),
+            DarkAccentFillDefault: HexColor(255, 56, 189, 248),
+            DarkAccentFillSecondary: HexColor(255, 125, 211, 252),
+            DarkAccentFillTertiary: HexColor(255, 14, 165, 233),
+            DarkAccentTextPrimary: HexColor(255, 56, 189, 248),
+            DarkAccentTextSecondary: HexColor(255, 125, 211, 252),
+            DarkAccentTextTertiary: HexColor(255, 14, 165, 233),
+            DarkBrand: HexColor(255, 56, 189, 248),
+            DarkSecondary: HexColor(255, 34, 211, 238),
+            DarkSoftFill: HexColor(31, 56, 189, 248),
+            DarkSoftBorder: HexColor(77, 56, 189, 248),
+            DarkHeaderSurface: HexColor(20, 56, 189, 248),
+            DarkGradientStart: HexColor(255, 59, 130, 246),
+            DarkGradientEnd: HexColor(255, 6, 182, 212));
+    }
+
+    private static void SetThemeBrushColor(ResourceDictionary dict, string key, Windows.UI.Color color)
+    {
+        if (dict.TryGetValue(key, out var existing) && existing is Microsoft.UI.Xaml.Media.SolidColorBrush brush)
+        {
+            brush.Color = color;
+        }
+        else
+        {
+            dict[key] = new Microsoft.UI.Xaml.Media.SolidColorBrush(color);
+        }
+    }
+
+    private static void SetThemeGradientColors(ResourceDictionary dict, string key, Windows.UI.Color start, Windows.UI.Color end)
+    {
+        if (dict.TryGetValue(key, out var existing) && existing is Microsoft.UI.Xaml.Media.LinearGradientBrush lgb && lgb.GradientStops.Count >= 2)
+        {
+            lgb.GradientStops[0].Color = start;
+            lgb.GradientStops[1].Color = end;
+        }
+        else
+        {
+            var gradient = new Microsoft.UI.Xaml.Media.LinearGradientBrush
+            {
+                StartPoint = new Windows.Foundation.Point(0, 0),
+                EndPoint = new Windows.Foundation.Point(1, 0)
+            };
+            gradient.GradientStops.Add(new Microsoft.UI.Xaml.Media.GradientStop { Color = start, Offset = 0 });
+            gradient.GradientStops.Add(new Microsoft.UI.Xaml.Media.GradientStop { Color = end, Offset = 1 });
+            dict[key] = gradient;
+        }
+    }
+
+    private static readonly string[] DefaultFillAccentKeys =
+    {
+        "AccentFillColorDefaultBrush",
+        "ToggleSwitchFillOn",
+        "ToggleSwitchStrokeOn",
+        "NavigationViewSelectionIndicatorForeground",
+        "AccentButtonBackground",
+        "CheckBoxCheckBackgroundFillChecked",
+        "CheckBoxCheckBackgroundStrokeChecked",
+        "ComboBoxItemPillFillBrush",
+        "SystemControlHighlightAccentBrush"
+    };
+
+    private static readonly string[] SecondaryFillAccentKeys =
+    {
+        "AccentFillColorSecondaryBrush",
+        "ToggleSwitchFillOnPointerOver",
+        "ToggleSwitchStrokeOnPointerOver",
+        "AccentButtonBackgroundPointerOver",
+        "CheckBoxCheckBackgroundFillCheckedPointerOver",
+        "CheckBoxCheckBackgroundStrokeCheckedPointerOver"
+    };
+
+    private static readonly string[] TertiaryFillAccentKeys =
+    {
+        "AccentFillColorTertiaryBrush",
+        "ToggleSwitchFillOnPressed",
+        "ToggleSwitchStrokeOnPressed",
+        "AccentButtonBackgroundPressed",
+        "CheckBoxCheckBackgroundFillCheckedPressed",
+        "CheckBoxCheckBackgroundStrokeCheckedPressed"
+    };
+
+    private static void ApplyThemeAccentBrushes(
+        ResourceDictionary dict,
+        Windows.UI.Color accentDefault,
+        Windows.UI.Color accentSecondary,
+        Windows.UI.Color accentTertiary,
+        Windows.UI.Color textPrimary,
+        Windows.UI.Color textSecondary,
+        Windows.UI.Color textTertiary,
+        Windows.UI.Color brand,
+        Windows.UI.Color secondary,
+        Windows.UI.Color softFill,
+        Windows.UI.Color softBorder,
+        Windows.UI.Color headerSurface,
+        Windows.UI.Color gradientStart,
+        Windows.UI.Color gradientEnd)
+    {
+        foreach (var key in DefaultFillAccentKeys) SetThemeBrushColor(dict, key, accentDefault);
+        foreach (var key in SecondaryFillAccentKeys) SetThemeBrushColor(dict, key, accentSecondary);
+        foreach (var key in TertiaryFillAccentKeys) SetThemeBrushColor(dict, key, accentTertiary);
+
+        SetThemeBrushColor(dict, "AccentTextFillColorPrimaryBrush", textPrimary);
+        SetThemeBrushColor(dict, "HyperlinkButtonForeground", textPrimary);
+        SetThemeBrushColor(dict, "AccentTextFillColorSecondaryBrush", textSecondary);
+        SetThemeBrushColor(dict, "HyperlinkButtonForegroundPointerOver", textSecondary);
+        SetThemeBrushColor(dict, "AccentTextFillColorTertiaryBrush", textTertiary);
+        SetThemeBrushColor(dict, "HyperlinkButtonForegroundPressed", textTertiary);
+
+        if (dict.TryGetValue("TextControlBorderBrushFocused", out var focusObj) &&
+            focusObj is Microsoft.UI.Xaml.Media.LinearGradientBrush focusBrush &&
+            focusBrush.GradientStops.Count >= 1)
+        {
+            focusBrush.GradientStops[0].Color = accentDefault;
+        }
+
+        SetThemeBrushColor(dict, "BrandAccentBrush", brand);
+        SetThemeBrushColor(dict, "BrandSecondaryBrush", secondary);
+        SetThemeBrushColor(dict, "BrandSoftFillBrush", softFill);
+        SetThemeBrushColor(dict, "BrandSoftBorderBrush", softBorder);
+        SetThemeBrushColor(dict, "HeaderSurfaceBrush", headerSurface);
+        SetThemeGradientColors(dict, "BrandGradientBrush", gradientStart, gradientEnd);
+    }
+
+    private static ResourceDictionary? GetAppThemeDictionary(string themeKey)
+    {
+        var resources = Application.Current.Resources;
+        for (int i = resources.MergedDictionaries.Count - 1; i >= 0; i--)
+        {
+            var merged = resources.MergedDictionaries[i];
+            if (merged.ThemeDictionaries.TryGetValue(themeKey, out var obj) && obj is ResourceDictionary dict && dict.ContainsKey("BrandAccentBrush"))
+            {
+                return dict;
+            }
+        }
+        if (resources.ThemeDictionaries.TryGetValue(themeKey, out var rootObj) && rootObj is ResourceDictionary rootDict)
+        {
+            return rootDict;
+        }
+        return null;
+    }
+
+    public void ApplyAccentPalette(string? paletteName, bool refreshTree = true)
+    {
+        var spec = ResolveAccentPalette(paletteName);
+        var resources = Application.Current.Resources;
+
+        resources["SystemAccentColor"] = spec.SystemAccent;
+        resources["SystemAccentColorLight1"] = spec.SystemLight1;
+        resources["SystemAccentColorLight2"] = spec.SystemLight2;
+        resources["SystemAccentColorLight3"] = spec.SystemLight3;
+        resources["SystemAccentColorDark1"] = spec.SystemDark1;
+        resources["SystemAccentColorDark2"] = spec.SystemDark2;
+        resources["SystemAccentColorDark3"] = spec.SystemDark3;
+
+        if (GetAppThemeDictionary("Light") is { } lightDict)
+        {
+            ApplyThemeAccentBrushes(
+                lightDict,
+                spec.LightAccentFillDefault,
+                spec.LightAccentFillSecondary,
+                spec.LightAccentFillTertiary,
+                spec.LightAccentTextPrimary,
+                spec.LightAccentTextSecondary,
+                spec.LightAccentTextTertiary,
+                spec.LightBrand,
+                spec.LightSecondary,
+                spec.LightSoftFill,
+                spec.LightSoftBorder,
+                spec.LightHeaderSurface,
+                spec.LightGradientStart,
+                spec.LightGradientEnd);
+        }
+
+        if (GetAppThemeDictionary("Dark") is { } darkDict)
+        {
+            ApplyThemeAccentBrushes(
+                darkDict,
+                spec.DarkAccentFillDefault,
+                spec.DarkAccentFillSecondary,
+                spec.DarkAccentFillTertiary,
+                spec.DarkAccentTextPrimary,
+                spec.DarkAccentTextSecondary,
+                spec.DarkAccentTextTertiary,
+                spec.DarkBrand,
+                spec.DarkSecondary,
+                spec.DarkSoftFill,
+                spec.DarkSoftBorder,
+                spec.DarkHeaderSurface,
+                spec.DarkGradientStart,
+                spec.DarkGradientEnd);
+        }
+
+        if (refreshTree && this.Content is FrameworkElement root)
+        {
+            UpdateTitleBarColors(root.ActualTheme);
+        }
+
+        UpdateAccentSwatchVisuals(spec.Key);
+    }
+
+    private void UpdateAccentSwatchVisuals(string? activePalette)
+    {
+        if (SystemAccentPreviewBorder is not null)
+        {
+            var sysColor = GetWindowsSystemAccentColor(out _, out _, out _, out _, out _, out _);
+            SystemAccentPreviewBorder.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(sysColor);
+        }
+
+        Button?[] swatches = new[]
+        {
+            BtnAccentOcean,
+            BtnAccentIndigo,
+            BtnAccentEmerald,
+            BtnAccentAmber,
+            BtnAccentRose,
+            BtnAccentSystem
+        };
+
+        bool isDark = (this.Content as FrameworkElement)?.ActualTheme == ElementTheme.Dark;
+        string themeKey = isDark ? "Dark" : "Light";
+        Microsoft.UI.Xaml.Media.Brush? activeBorder = null;
+        Microsoft.UI.Xaml.Media.Brush? activeBg = null;
+
+        if (GetAppThemeDictionary(themeKey) is { } themeDict)
+        {
+            if (themeDict.TryGetValue("BrandAccentBrush", out var borderObj) && borderObj is Microsoft.UI.Xaml.Media.Brush b1)
+            {
+                activeBorder = b1;
+            }
+            if (themeDict.TryGetValue("BrandSoftFillBrush", out var bgObj) && bgObj is Microsoft.UI.Xaml.Media.Brush b2)
+            {
+                activeBg = b2;
+            }
+        }
+
+        string selectedKey = string.IsNullOrWhiteSpace(activePalette) ? "Ocean" : activePalette;
+        foreach (var btn in swatches)
+        {
+            if (btn is null) continue;
+            bool isSelected = btn.Tag is string tag && string.Equals(tag, selectedKey, StringComparison.OrdinalIgnoreCase);
+            if (isSelected)
+            {
+                btn.BorderThickness = new Thickness(2);
+                if (activeBorder is not null) btn.BorderBrush = activeBorder;
+                if (activeBg is not null) btn.Background = activeBg;
+            }
+            else
+            {
+                btn.BorderThickness = new Thickness(1);
+                btn.ClearValue(Control.BorderBrushProperty);
+                btn.ClearValue(Control.BackgroundProperty);
+            }
+        }
+    }
+
+    private async void OnAccentPaletteClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && btn.Tag is string tag)
+        {
+            if (!string.Equals(ViewModel.AccentPalette, tag, StringComparison.OrdinalIgnoreCase))
+            {
+                ViewModel.AccentPalette = tag;
+                ApplyAccentPalette(tag, refreshTree: true);
+                await ViewModel.SaveSettingsAsync();
+            }
+            else
+            {
+                UpdateAccentSwatchVisuals(tag);
+            }
+        }
+    }
+
     private async void ThemeModeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (ThemeModeComboBox?.SelectedItem is ComboBoxItem item && item.Tag is string tag)
@@ -258,6 +830,51 @@ public sealed partial class MainWindow : Window
             {
                 ViewModel.AppTheme = tag;
                 ApplyTheme(tag);
+                await ViewModel.SaveSettingsAsync();
+            }
+        }
+    }
+
+    public void ApplyLanguage(string? languageCode)
+    {
+        string normalized = LocalizationService.Normalize(languageCode);
+        LocalizationService.Instance.SetLanguage(normalized);
+
+        if (LanguageComboBox is not null)
+        {
+            LanguageComboBox.SelectedIndex = string.Equals(normalized, "en", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        }
+
+        if (NavView.SettingsItem is NavigationViewItem settingsNav)
+        {
+            settingsNav.Content = ViewModel.L.NavSettings;
+        }
+
+        ViewModel.VpnShieldStatusText = ViewModel.VpnShieldActive
+            ? ViewModel.L.VpnShieldActive
+            : ViewModel.L.VpnShieldInactive;
+
+        if (string.Equals(ViewModel.StatusMessage, "Pronto", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(ViewModel.StatusMessage, "Ready", StringComparison.OrdinalIgnoreCase))
+        {
+            ViewModel.StatusMessage = ViewModel.L.StatusReady;
+        }
+
+        foreach (var task in ViewModel.Tasks)
+        {
+            task.RefreshLocalizedStrings();
+        }
+    }
+
+    private async void LanguageComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (LanguageComboBox?.SelectedItem is ComboBoxItem item && item.Tag is string tag)
+        {
+            string normalized = LocalizationService.Normalize(tag);
+            if (!string.Equals(ViewModel.AppLanguage, normalized, StringComparison.OrdinalIgnoreCase))
+            {
+                ViewModel.AppLanguage = normalized;
+                ApplyLanguage(normalized);
                 await ViewModel.SaveSettingsAsync();
             }
         }
@@ -396,6 +1013,11 @@ public sealed partial class MainWindow : Window
         }
 
         var fgHwnd = GetForegroundWindow();
+        if (_floatingWindow is not null && fgHwnd == WindowNative.GetWindowHandle(_floatingWindow))
+        {
+            return false;
+        }
+
         return fgHwnd != hwnd;
     }
 
@@ -466,6 +1088,14 @@ public sealed partial class MainWindow : Window
         if (sender is CheckBox cb)
         {
             ViewModel.SelectAllTasks(cb.IsChecked == true);
+        }
+    }
+
+    private void OnSortHeaderClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is string column && !string.IsNullOrWhiteSpace(column))
+        {
+            ViewModel.ToggleSort(column);
         }
     }
 
@@ -1112,32 +1742,72 @@ public sealed partial class MainWindow : Window
         if (_isDialogOpen) return;
         _isDialogOpen = true;
 
+        string? pendingTorrentSource = null;
+
         try
         {
             var urlBox = new TextBox
             {
-                PlaceholderText = "Incolla indirizzo HTTP, HTTPS, Magnet link o file .torrent...",
-                Width = 420
+                PlaceholderText = ViewModel.L.AddDialogPlaceholder
             };
+
+            var browseTorrentButton = new Button
+            {
+                Content = ViewModel.L.AddDialogBrowseTorrent,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            browseTorrentButton.Click += async (s, a) =>
+            {
+                try
+                {
+                    var picker = new FileOpenPicker();
+                    var hwnd = WindowNative.GetWindowHandle(this);
+                    InitializeWithWindow.Initialize(picker, hwnd);
+                    picker.FileTypeFilter.Add(".torrent");
+                    var file = await picker.PickSingleFileAsync();
+                    if (file != null)
+                    {
+                        urlBox.Text = file.Path;
+                    }
+                }
+                catch { }
+            };
+
+            var urlRow = new Grid
+            {
+                ColumnSpacing = 8,
+                ColumnDefinitions =
+                {
+                    new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                    new ColumnDefinition { Width = GridLength.Auto }
+                }
+            };
+            Grid.SetColumn(urlBox, 0);
+            Grid.SetColumn(browseTorrentButton, 1);
+            urlRow.Children.Add(urlBox);
+            urlRow.Children.Add(browseTorrentButton);
 
             var dialog = new ContentDialog
             {
-                Title = "Nuovo Download",
-                PrimaryButtonText = "Avvia Download",
-                CloseButtonText = "Annulla",
+                Title = ViewModel.L.AddDialogTitle,
+                PrimaryButtonText = ViewModel.L.AddDialogPrimary,
+                CloseButtonText = ViewModel.L.AddDialogCancel,
                 DefaultButton = ContentDialogButton.Primary,
                 Content = new StackPanel
                 {
+                    Width = 480,
                     Spacing = 10,
                     Children =
                     {
                         new TextBlock
                         {
-                            Text = "Inserisci l'URL del file da aggiungere alla coda di Getly:",
+                            Text = ViewModel.L.AddDialogPrompt,
                             FontSize = 12,
-                            Foreground = GetThemeSecondaryBrush()
+                            Foreground = GetThemeSecondaryBrush(),
+                            TextWrapping = TextWrapping.Wrap
                         },
-                        urlBox
+                        urlRow
                     }
                 }
             };
@@ -1146,11 +1816,521 @@ public sealed partial class MainWindow : Window
             var result = await dialog.ShowAsync();
             if (result == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(urlBox.Text))
             {
-                await ViewModel.AddDownloadCommand.ExecuteAsync(urlBox.Text.Trim());
+                string input = urlBox.Text.Trim();
+                bool isTorrent = input.StartsWith("magnet:", StringComparison.OrdinalIgnoreCase)
+                    || input.EndsWith(".torrent", StringComparison.OrdinalIgnoreCase);
+
+                if (isTorrent)
+                {
+                    pendingTorrentSource = input;
+                }
+                else
+                {
+                    await ViewModel.AddDownloadCommand.ExecuteAsync(input);
+                }
             }
         }
         finally
         {
+            _isDialogOpen = false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(pendingTorrentSource))
+        {
+            await ShowTorrentFileSelectionDialogAsync(pendingTorrentSource);
+        }
+    }
+
+    private static string ExtractInitialTorrentTitle(string source)
+    {
+        if (source.StartsWith("magnet:", StringComparison.OrdinalIgnoreCase))
+        {
+            var match = Regex.Match(source, @"[?&]dn=([^&]+)", RegexOptions.IgnoreCase);
+            if (match.Success)
+            {
+                try
+                {
+                    string decoded = Uri.UnescapeDataString(match.Groups[1].Value.Replace('+', ' ')).Trim();
+                    if (!string.IsNullOrWhiteSpace(decoded)) return decoded;
+                }
+                catch { }
+            }
+            return "Magnet Torrent";
+        }
+        try
+        {
+            string fn = Path.GetFileName(source.Split('?')[0]);
+            if (!string.IsNullOrWhiteSpace(fn)) return fn;
+        }
+        catch { }
+        return "Torrent";
+    }
+
+    private async Task ShowTorrentFileSelectionDialogAsync(string torrentSource)
+    {
+        // Privacy check FIRST before setting _isDialogOpen = true so the prompt can acquire the dialog lock
+        if (ViewModel.WarnOnTorrentWithoutVpn && !ViewModel.HasActiveVpn)
+        {
+            bool proceed = await ShowTorrentWithoutVpnWarningDialogAsync(torrentSource);
+            if (!proceed)
+            {
+                ViewModel.StatusMessage = "Aggiunta torrent annullata (VPN non connessa).";
+                return;
+            }
+        }
+
+        if (_isDialogOpen) return;
+        _isDialogOpen = true;
+
+        using var cts = new System.Threading.CancellationTokenSource();
+        bool dialogClosed = false;
+
+        try
+        {
+            var allItems = new List<TorrentFileSelectionItem>();
+            var displayedItems = new ObservableCollection<TorrentFileSelectionItem>();
+
+            string resolvedName = ExtractInitialTorrentTitle(torrentSource);
+            string? resolvedInfoHash = null;
+            bool skipPreview = false;
+
+            var titleBlock = new TextBlock
+            {
+                Text = resolvedName,
+                FontSize = 14,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Foreground = GetThemePrimaryBrush(),
+                TextWrapping = TextWrapping.Wrap,
+                MaxLines = 2
+            };
+
+            var badgeBorder = new Border
+            {
+                Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(30, 139, 92, 246)),
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(7, 2, 7, 2),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = "Torrent / P2P",
+                    FontSize = 10,
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                    Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 168, 85, 247))
+                }
+            };
+
+            var summaryBlock = new TextBlock
+            {
+                Text = "In attesa dei metadati dalla rete P2P...",
+                FontSize = 11,
+                Foreground = GetThemeSecondaryBrush(),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            var headerMetaRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                Children = { badgeBorder, summaryBlock }
+            };
+
+            var headerCard = new Border
+            {
+                Background = GetThemeCardBackgroundBrush(),
+                BorderBrush = GetThemeBorderBrush(),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(12, 10, 12, 10),
+                Child = new StackPanel
+                {
+                    Spacing = 6,
+                    Children = { titleBlock, headerMetaRow }
+                }
+            };
+
+            var loadingBar = new ProgressBar
+            {
+                IsIndeterminate = true,
+                Height = 4
+            };
+
+            var loadingStatusBlock = new TextBlock
+            {
+                Text = "Recupero metadati ed elenco file dalla rete P2P (nessun dato viene ancora scaricato)...",
+                FontSize = 11,
+                Foreground = GetThemeSecondaryBrush(),
+                TextWrapping = TextWrapping.Wrap
+            };
+
+            var retryButton = new Button
+            {
+                Content = "Riprova",
+                FontSize = 11,
+                Padding = new Thickness(10, 4, 10, 4),
+                Visibility = Visibility.Collapsed
+            };
+
+            var skipButton = new Button
+            {
+                Content = "Salta anteprima e scarica tutto",
+                FontSize = 11,
+                Padding = new Thickness(10, 4, 10, 4)
+            };
+
+            var loadingActionRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                Children = { retryButton, skipButton }
+            };
+
+            var loadingCard = new Border
+            {
+                Background = GetThemeCardBackgroundBrush(),
+                BorderBrush = GetThemeBorderBrush(),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(12, 10, 12, 10),
+                Child = new StackPanel
+                {
+                    Spacing = 8,
+                    Children = { loadingBar, loadingStatusBlock, loadingActionRow }
+                }
+            };
+
+            var filterBox = new TextBox
+            {
+                PlaceholderText = "Filtra file (es. english, optional, .bin)...",
+                FontSize = 12
+            };
+
+            var btnAll = new Button { Content = "Tutti", FontSize = 11, Padding = new Thickness(8, 3, 8, 3) };
+            var btnNone = new Button { Content = "Nessuno", FontSize = 11, Padding = new Thickness(8, 3, 8, 3) };
+            var btnInvert = new Button { Content = "Inverti", FontSize = 11, Padding = new Thickness(8, 3, 8, 3) };
+            var btnNoOptional = new Button { Content = "Escludi opzionali", FontSize = 11, Padding = new Thickness(8, 3, 8, 3) };
+
+            var quickButtonsRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                Children = { btnAll, btnNone, btnInvert, btnNoOptional }
+            };
+
+            var filterSection = new StackPanel
+            {
+                Spacing = 6,
+                Visibility = Visibility.Collapsed,
+                Children = { filterBox, quickButtonsRow }
+            };
+
+            var filesListView = new ListView
+            {
+                ItemsSource = displayedItems,
+                SelectionMode = ListViewSelectionMode.None,
+                Height = 200,
+                BorderThickness = new Thickness(1),
+                BorderBrush = GetThemeBorderBrush(),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(4),
+                Visibility = Visibility.Collapsed
+            };
+
+            if (RootGrid.Resources.TryGetValue("TorrentFileSelectionItemTemplate", out var selTplObj) && selTplObj is DataTemplate selDt)
+            {
+                filesListView.ItemTemplate = selDt;
+            }
+
+            string defaultTorrentDir = ViewModel.AutoCategorize
+                ? Path.Combine(ViewModel.DefaultDownloadDir, "Torrents")
+                : ViewModel.DefaultDownloadDir;
+
+            var destTextBox = new TextBox
+            {
+                Text = defaultTorrentDir,
+                Margin = new Thickness(0, 0, 8, 0)
+            };
+
+            var browseDestButton = new Button
+            {
+                Content = "Sfoglia...",
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            browseDestButton.Click += async (s, a) =>
+            {
+                try
+                {
+                    var picker = new FolderPicker();
+                    var hwnd = WindowNative.GetWindowHandle(this);
+                    InitializeWithWindow.Initialize(picker, hwnd);
+                    picker.FileTypeFilter.Add("*");
+                    var folder = await picker.PickSingleFolderAsync();
+                    if (folder != null)
+                    {
+                        destTextBox.Text = folder.Path;
+                    }
+                }
+                catch { }
+            };
+
+            var destRow = new Grid
+            {
+                ColumnDefinitions =
+                {
+                    new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                    new ColumnDefinition { Width = GridLength.Auto }
+                }
+            };
+            Grid.SetColumn(destTextBox, 0);
+            Grid.SetColumn(browseDestButton, 1);
+            destRow.Children.Add(destTextBox);
+            destRow.Children.Add(browseDestButton);
+
+            var destPanel = new StackPanel
+            {
+                Spacing = 4,
+                Children =
+                {
+                    new TextBlock { Text = "Cartella di salvataggio:", FontSize = 11, Foreground = GetThemeSecondaryBrush() },
+                    destRow
+                }
+            };
+
+            var contentPanel = new StackPanel
+            {
+                Spacing = 10,
+                Width = 480,
+                Children =
+                {
+                    headerCard,
+                    loadingCard,
+                    filterSection,
+                    filesListView,
+                    destPanel
+                }
+            };
+
+            var dialog = new ContentDialog
+            {
+                Title = "Seleziona file del Torrent",
+                PrimaryButtonText = "Avvia Download",
+                SecondaryButtonText = "Accoda in Pausa",
+                CloseButtonText = "Annulla",
+                DefaultButton = ContentDialogButton.Primary,
+                IsPrimaryButtonEnabled = false,
+                IsSecondaryButtonEnabled = false,
+                Content = new ScrollViewer
+                {
+                    MaxHeight = 520,
+                    Padding = new Thickness(0, 0, 12, 0),
+                    Content = contentPanel
+                }
+            };
+            PrepareDialog(dialog);
+
+            void UpdateSelectionSummary()
+            {
+                if (dialogClosed) return;
+                if (allItems.Count == 0)
+                {
+                    bool canProceed = skipPreview;
+                    dialog.IsPrimaryButtonEnabled = canProceed;
+                    dialog.IsSecondaryButtonEnabled = canProceed;
+                    return;
+                }
+
+                int selectedCount = allItems.Count(i => i.IsSelected);
+                long selectedBytes = allItems.Where(i => i.IsSelected).Sum(i => i.Size);
+                long totalBytes = allItems.Sum(i => i.Size);
+
+                summaryBlock.Text = $"Selezionati: {selectedCount} / {allItems.Count} file — {TaskItemViewModel.FormatBytes(selectedBytes)} / {TaskItemViewModel.FormatBytes(totalBytes)}";
+                dialog.IsPrimaryButtonEnabled = selectedCount > 0;
+                dialog.IsSecondaryButtonEnabled = selectedCount > 0;
+            }
+
+            void ApplyFilter()
+            {
+                string q = filterBox.Text?.Trim() ?? string.Empty;
+                displayedItems.Clear();
+                foreach (var item in allItems)
+                {
+                    if (string.IsNullOrEmpty(q)
+                        || item.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
+                        || item.Path.Contains(q, StringComparison.OrdinalIgnoreCase))
+                    {
+                        displayedItems.Add(item);
+                    }
+                }
+            }
+
+            filterBox.TextChanged += (s, a) => ApplyFilter();
+
+            btnAll.Click += (s, a) =>
+            {
+                var targets = string.IsNullOrWhiteSpace(filterBox.Text) ? (IEnumerable<TorrentFileSelectionItem>)allItems : displayedItems;
+                foreach (var item in targets) item.IsSelected = true;
+                UpdateSelectionSummary();
+            };
+
+            btnNone.Click += (s, a) =>
+            {
+                var targets = string.IsNullOrWhiteSpace(filterBox.Text) ? (IEnumerable<TorrentFileSelectionItem>)allItems : displayedItems;
+                foreach (var item in targets) item.IsSelected = false;
+                UpdateSelectionSummary();
+            };
+
+            btnInvert.Click += (s, a) =>
+            {
+                var targets = string.IsNullOrWhiteSpace(filterBox.Text) ? (IEnumerable<TorrentFileSelectionItem>)allItems : displayedItems;
+                foreach (var item in targets) item.IsSelected = !item.IsSelected;
+                UpdateSelectionSummary();
+            };
+
+            btnNoOptional.Click += (s, a) =>
+            {
+                foreach (var item in allItems)
+                {
+                    if (item.Name.Contains("optional", StringComparison.OrdinalIgnoreCase)
+                        || item.Path.Contains("optional", StringComparison.OrdinalIgnoreCase)
+                        || item.Name.Contains("selective", StringComparison.OrdinalIgnoreCase)
+                        || item.Path.Contains("selective", StringComparison.OrdinalIgnoreCase))
+                    {
+                        item.IsSelected = false;
+                    }
+                }
+                UpdateSelectionSummary();
+            };
+
+            async Task LoadMetadataAsync()
+            {
+                skipPreview = false;
+                loadingCard.Visibility = Visibility.Visible;
+                loadingBar.Visibility = Visibility.Visible;
+                retryButton.Visibility = Visibility.Collapsed;
+                loadingStatusBlock.Text = "Recupero metadati ed elenco file dalla rete P2P (nessun dato viene ancora scaricato)...";
+                dialog.IsPrimaryButtonEnabled = false;
+                dialog.IsSecondaryButtonEnabled = false;
+
+                try
+                {
+                    var meta = await ViewModel.ResolveTorrentMetadataAsync(torrentSource, timeoutSec: 25.0, cts.Token);
+                    if (dialogClosed || cts.IsCancellationRequested || skipPreview) return;
+
+                    if (meta.HasMetadata && meta.Files.Count > 0)
+                    {
+                        if (!string.IsNullOrWhiteSpace(meta.Name))
+                        {
+                            resolvedName = meta.Name;
+                            titleBlock.Text = meta.Name;
+                        }
+                        if (!string.IsNullOrWhiteSpace(meta.InfoHash))
+                        {
+                            resolvedInfoHash = meta.InfoHash;
+                        }
+
+                        allItems.Clear();
+                        foreach (var f in meta.Files)
+                        {
+                            var selItem = new TorrentFileSelectionItem
+                            {
+                                Index = f.Index,
+                                Name = !string.IsNullOrWhiteSpace(f.Name) ? f.Name : Path.GetFileName(f.Path),
+                                Path = f.Path,
+                                Size = f.Size,
+                                IsSelected = f.Selected,
+                                SelectionChangedCallback = UpdateSelectionSummary
+                            };
+                            allItems.Add(selItem);
+                        }
+
+                        ApplyFilter();
+                        loadingCard.Visibility = Visibility.Collapsed;
+                        filterSection.Visibility = Visibility.Visible;
+                        filesListView.Visibility = Visibility.Visible;
+                        UpdateSelectionSummary();
+                    }
+                    else
+                    {
+                        loadingBar.Visibility = Visibility.Collapsed;
+                        loadingStatusBlock.Text = "Metadati non ancora ricevuti dai peer P2P. Puoi riprovare oppure avviare comunque il download completo.";
+                        retryButton.Visibility = Visibility.Visible;
+                        summaryBlock.Text = "Metadati non risolti — pronto per il download completo";
+                        skipPreview = true;
+                        dialog.IsPrimaryButtonEnabled = true;
+                        dialog.IsSecondaryButtonEnabled = true;
+                    }
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception ex)
+                {
+                    if (dialogClosed) return;
+                    loadingBar.Visibility = Visibility.Collapsed;
+                    loadingStatusBlock.Text = $"Impossibile recuperare l'anteprima dei file ({ex.Message}). Puoi riprovare o avviare il download completo.";
+                    retryButton.Visibility = Visibility.Visible;
+                    skipPreview = true;
+                    dialog.IsPrimaryButtonEnabled = true;
+                    dialog.IsSecondaryButtonEnabled = true;
+                }
+            }
+
+            retryButton.Click += (s, a) => { _ = LoadMetadataAsync(); };
+            skipButton.Click += (s, a) =>
+            {
+                skipPreview = true;
+                try { cts.Cancel(); } catch { }
+                loadingBar.Visibility = Visibility.Collapsed;
+                retryButton.Visibility = Visibility.Collapsed;
+                skipButton.Visibility = Visibility.Collapsed;
+                loadingStatusBlock.Text = "Anteprima saltata: verrà avviato il download completo di tutti i file del torrent.";
+                summaryBlock.Text = "Download completo selezionato";
+                dialog.IsPrimaryButtonEnabled = true;
+                dialog.IsSecondaryButtonEnabled = true;
+            };
+
+            dialog.Closed += (s, e) =>
+            {
+                dialogClosed = true;
+                try { cts.Cancel(); } catch { }
+            };
+
+            _ = LoadMetadataAsync();
+            var result = await dialog.ShowAsync();
+
+            if (result == ContentDialogResult.Primary || result == ContentDialogResult.Secondary)
+            {
+                bool startPaused = result == ContentDialogResult.Secondary;
+                List<int>? selectedIndices = null;
+                long selectedBytes = 0;
+
+                if (allItems.Count > 0 && !skipPreview)
+                {
+                    selectedIndices = allItems.Where(i => i.IsSelected).Select(i => i.Index).ToList();
+                    if (selectedIndices.Count == 0)
+                    {
+                        ViewModel.StatusMessage = "Nessun file selezionato per il download del torrent.";
+                        return;
+                    }
+                    selectedBytes = allItems.Where(i => i.IsSelected).Sum(i => i.Size);
+                }
+
+                string chosenDestDir = string.IsNullOrWhiteSpace(destTextBox.Text) ? defaultTorrentDir : destTextBox.Text.Trim();
+
+                await ViewModel.AddDownloadWithParamsAsync(
+                    torrentSource,
+                    category: "Torrents",
+                    startPaused: startPaused,
+                    filename: resolvedName,
+                    destDir: chosenDestDir,
+                    selectedFiles: selectedIndices,
+                    infoHash: resolvedInfoHash,
+                    totalSize: selectedBytes,
+                    skipVpnWarning: true);
+            }
+        }
+        finally
+        {
+            dialogClosed = true;
+            try { cts.Cancel(); } catch { }
             _isDialogOpen = false;
         }
     }
@@ -1335,23 +2515,30 @@ public sealed partial class MainWindow : Window
                 }
 
                 bool originalWarnSetting = ViewModel.WarnOnTorrentWithoutVpn;
+                int enqueuedCount = 0;
                 try
                 {
                     // Suppress repeated warning prompts within this single batch execution
                     ViewModel.WarnOnTorrentWithoutVpn = false;
-                    foreach (var item in selectedItems)
-                    {
-                        await ViewModel.AddDownloadWithParamsAsync(item.Url, item.Category, startPaused: startPaused, filename: item.Filename);
-                    }
+                    var batchRequests = selectedItems.Select(item => new Getly.UI.Models.BatchTaskRequest(
+                        Url: item.Url,
+                        Category: item.Category,
+                        DestDir: null,
+                        Filename: item.Filename,
+                        StartPaused: startPaused)).ToList();
+                    enqueuedCount = await ViewModel.AddDownloadsBatchAsync(batchRequests, startPaused: startPaused);
                 }
                 finally
                 {
                     ViewModel.WarnOnTorrentWithoutVpn = originalWarnSetting;
                 }
 
-                ViewModel.StatusMessage = startPaused
-                    ? $"Aggiunti in coda {selectedItems.Count} download batch."
-                    : $"Avviati {selectedItems.Count} download batch.";
+                if (enqueuedCount > 0)
+                {
+                    ViewModel.StatusMessage = startPaused
+                        ? $"Aggiunti in coda {enqueuedCount} download batch."
+                        : $"Avviati {enqueuedCount} download batch.";
+                }
             }
         }
         finally
@@ -1675,19 +2862,28 @@ public sealed partial class MainWindow : Window
                 string baseDir = string.IsNullOrWhiteSpace(destPathTextBox.Text) ? ViewModel.DefaultDownloadDir : destPathTextBox.Text;
                 bool organize = organizeByCatBox.IsChecked == true;
 
-                foreach (var item in selectedItems)
+                var batchRequests = selectedItems.Select(item =>
                 {
                     string finalDest = baseDir;
                     if (organize && !string.IsNullOrWhiteSpace(item.Category))
                     {
                         finalDest = System.IO.Path.Combine(baseDir, item.Category);
                     }
-                    await ViewModel.AddDownloadWithParamsAsync(item.Url, item.Category, startPaused: startPaused, filename: item.Filename, destDir: finalDest);
-                }
+                    return new Getly.UI.Models.BatchTaskRequest(
+                        Url: item.Url,
+                        Category: item.Category,
+                        DestDir: finalDest,
+                        Filename: item.Filename,
+                        StartPaused: startPaused);
+                }).ToList();
 
-                ViewModel.StatusMessage = startPaused
-                    ? $"Accodati in pausa {selectedItems.Count} download da Site Grabber."
-                    : $"Avviati {selectedItems.Count} download da Site Grabber.";
+                int enqueuedCount = await ViewModel.AddDownloadsBatchAsync(batchRequests, startPaused: startPaused);
+                if (enqueuedCount > 0)
+                {
+                    ViewModel.StatusMessage = startPaused
+                        ? $"Accodati in pausa {enqueuedCount} download da Site Grabber."
+                        : $"Avviati {enqueuedCount} download da Site Grabber.";
+                }
             }
         }
         finally
@@ -1807,7 +3003,7 @@ public sealed partial class MainWindow : Window
                 || (task.Url != null && task.Url.StartsWith("magnet:", StringComparison.OrdinalIgnoreCase))
                 || (task.Filename != null && task.Filename.EndsWith(".torrent", StringComparison.OrdinalIgnoreCase));
 
-            var contentPanel = new StackPanel { Spacing = 12, Width = isTorrent ? 540 : 480 };
+            var contentPanel = new StackPanel { Spacing = 12, Width = 480 };
 
             // 1. Header Card (Icon + Title + Badges)
             var headerCard = new Border
@@ -1986,16 +3182,10 @@ public sealed partial class MainWindow : Window
                 };
                 solveBtn.Click += (s, args) =>
                 {
-                    try
+                    if (TryOpenHttpUrl(task.Url))
                     {
-                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                        {
-                            FileName = task.Url,
-                            UseShellExecute = true
-                        });
                         ViewModel.StatusMessage = $"Aperto nel browser: risolvi la verifica per {task.Filename}";
                     }
-                    catch { }
                 };
                 errStack.Children.Add(solveBtn);
             }
@@ -2206,6 +3396,7 @@ public sealed partial class MainWindow : Window
                 FontSize = 11,
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 Foreground = GetThemeSecondaryBrush(),
+                Margin = new Thickness(0, 0, 8, 0),
                 VerticalAlignment = VerticalAlignment.Center
             };
             ToolTipService.SetToolTip(destText, task.DestinationDir);
@@ -2248,8 +3439,159 @@ public sealed partial class MainWindow : Window
 
             // 6. Torrent / P2P Files & Parts Table
             var fileRowBindings = new System.Collections.Generic.Dictionary<int, (TextBlock dlBlock, ProgressBar pBar, TextBlock pText)>();
+            StackPanel? filesHost = null;
+
+            void BuildTorrentFilesUi(System.Collections.Generic.List<Getly.UI.Models.TorrentFileDto> files)
+            {
+                if (filesHost == null || files == null || files.Count == 0) return;
+
+                fileRowBindings.Clear();
+                filesHost.Children.Clear();
+
+                var filesSection = new StackPanel { Spacing = 6, Margin = new Thickness(0, 4, 0, 0) };
+                filesSection.Children.Add(new TextBlock
+                {
+                    Text = $"File & Parti del Torrent ({files.Count} elementi):",
+                    FontSize = 12,
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                    Foreground = GetThemeSecondaryBrush()
+                });
+
+                var headerGrid = new Grid
+                {
+                    Margin = new Thickness(8, 4, 8, 4),
+                    ColumnDefinitions =
+                    {
+                        new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                        new ColumnDefinition { Width = new GridLength(72, GridUnitType.Pixel) },
+                        new ColumnDefinition { Width = new GridLength(72, GridUnitType.Pixel) },
+                        new ColumnDefinition { Width = new GridLength(88, GridUnitType.Pixel) }
+                    }
+                };
+
+                TextBlock MakeHeader(string title, int col, TextAlignment align = TextAlignment.Left)
+                {
+                    var tb = new TextBlock
+                    {
+                        Text = title,
+                        FontSize = 11,
+                        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                        Foreground = GetThemeSecondaryBrush(),
+                        TextAlignment = align
+                    };
+                    Grid.SetColumn(tb, col);
+                    return tb;
+                }
+
+                headerGrid.Children.Add(MakeHeader("File / Parte", 0));
+                headerGrid.Children.Add(MakeHeader("Scaricato", 1, TextAlignment.Right));
+                headerGrid.Children.Add(MakeHeader("Totale", 2, TextAlignment.Right));
+                headerGrid.Children.Add(MakeHeader("Progresso", 3, TextAlignment.Center));
+
+                var filesStack = new StackPanel { Spacing = 4 };
+                foreach (var f in files)
+                {
+                    var rowGrid = new Grid
+                    {
+                        Padding = new Thickness(8, 6, 8, 6),
+                        Background = GetThemeCardBackgroundBrush(),
+                        CornerRadius = new CornerRadius(4),
+                        ColumnDefinitions =
+                        {
+                            new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                            new ColumnDefinition { Width = new GridLength(72, GridUnitType.Pixel) },
+                            new ColumnDefinition { Width = new GridLength(72, GridUnitType.Pixel) },
+                            new ColumnDefinition { Width = new GridLength(88, GridUnitType.Pixel) }
+                        }
+                    };
+
+                    var nameBlock = new TextBlock
+                    {
+                        Text = !string.IsNullOrEmpty(f.Name) ? f.Name : (!string.IsNullOrEmpty(f.Path) ? System.IO.Path.GetFileName(f.Path) : $"Parte #{f.Index + 1}"),
+                        FontSize = 11,
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        Margin = new Thickness(0, 0, 6, 0),
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    ToolTipService.SetToolTip(nameBlock, f.Path ?? f.Name);
+                    Grid.SetColumn(nameBlock, 0);
+                    rowGrid.Children.Add(nameBlock);
+
+                    var dlBlock = new TextBlock
+                    {
+                        Text = TaskItemViewModel.FormatBytes(f.Downloaded),
+                        FontSize = 11,
+                        TextAlignment = TextAlignment.Right,
+                        Foreground = GetThemeSecondaryBrush(),
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    Grid.SetColumn(dlBlock, 1);
+                    rowGrid.Children.Add(dlBlock);
+
+                    var sizeBlock = new TextBlock
+                    {
+                        Text = TaskItemViewModel.FormatBytes(f.Size),
+                        FontSize = 11,
+                        TextAlignment = TextAlignment.Right,
+                        Foreground = GetThemeSecondaryBrush(),
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    Grid.SetColumn(sizeBlock, 2);
+                    rowGrid.Children.Add(sizeBlock);
+
+                    var progPanel = new StackPanel
+                    {
+                        Spacing = 2,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(8, 0, 0, 0)
+                    };
+                    var pBar = new ProgressBar
+                    {
+                        Minimum = 0,
+                        Maximum = 100,
+                        Value = Math.Clamp(f.Progress * 100.0, 0.0, 100.0),
+                        Height = 4,
+                        Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 16, 185, 129))
+                    };
+                    var pText = new TextBlock
+                    {
+                        Text = $"{f.Progress * 100.0:0.#}%",
+                        FontSize = 10,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        Foreground = GetThemeSecondaryBrush()
+                    };
+                    progPanel.Children.Add(pBar);
+                    progPanel.Children.Add(pText);
+                    Grid.SetColumn(progPanel, 3);
+                    rowGrid.Children.Add(progPanel);
+
+                    fileRowBindings[f.Index] = (dlBlock, pBar, pText);
+                    filesStack.Children.Add(rowGrid);
+                }
+
+                var filesContainer = new Border
+                {
+                    BorderBrush = GetThemeBorderBrush(),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(4),
+                    Child = new ScrollViewer
+                    {
+                        MaxHeight = 180,
+                        Content = filesStack
+                    }
+                };
+
+                filesSection.Children.Add(headerGrid);
+                filesSection.Children.Add(filesContainer);
+                filesHost.Children.Add(filesSection);
+            }
+
             if (isTorrent)
             {
+                filesHost = new StackPanel();
+                contentPanel.Children.Add(filesHost);
+
                 var files = task.Files;
                 if (files == null || files.Count == 0)
                 {
@@ -2258,146 +3600,11 @@ public sealed partial class MainWindow : Window
 
                 if (files != null && files.Count > 0)
                 {
-                    var filesSection = new StackPanel { Spacing = 6, Margin = new Thickness(0, 4, 0, 0) };
-                    filesSection.Children.Add(new TextBlock
-                    {
-                        Text = $"File & Parti del Torrent ({files.Count} elementi):",
-                        FontSize = 12,
-                        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                        Foreground = GetThemeSecondaryBrush()
-                    });
-
-                    var headerGrid = new Grid
-                    {
-                        Margin = new Thickness(8, 4, 8, 4),
-                        ColumnDefinitions =
-                        {
-                            new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
-                            new ColumnDefinition { Width = new GridLength(85, GridUnitType.Pixel) },
-                            new ColumnDefinition { Width = new GridLength(85, GridUnitType.Pixel) },
-                            new ColumnDefinition { Width = new GridLength(100, GridUnitType.Pixel) }
-                        }
-                    };
-
-                    TextBlock MakeHeader(string title, int col, TextAlignment align = TextAlignment.Left)
-                    {
-                        var tb = new TextBlock
-                        {
-                            Text = title,
-                            FontSize = 11,
-                            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                            Foreground = GetThemeSecondaryBrush(),
-                            TextAlignment = align
-                        };
-                        Grid.SetColumn(tb, col);
-                        return tb;
-                    }
-
-                    headerGrid.Children.Add(MakeHeader("File / Parte", 0));
-                    headerGrid.Children.Add(MakeHeader("Scaricato", 1, TextAlignment.Right));
-                    headerGrid.Children.Add(MakeHeader("Totale", 2, TextAlignment.Right));
-                    headerGrid.Children.Add(MakeHeader("Progresso", 3, TextAlignment.Center));
-
-                    var filesStack = new StackPanel { Spacing = 4 };
-                    foreach (var f in files)
-                    {
-                        var rowGrid = new Grid
-                        {
-                            Padding = new Thickness(8, 6, 8, 6),
-                            Background = GetThemeCardBackgroundBrush(),
-                            CornerRadius = new CornerRadius(4),
-                            ColumnDefinitions =
-                            {
-                                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
-                                new ColumnDefinition { Width = new GridLength(85, GridUnitType.Pixel) },
-                                new ColumnDefinition { Width = new GridLength(85, GridUnitType.Pixel) },
-                                new ColumnDefinition { Width = new GridLength(100, GridUnitType.Pixel) }
-                            }
-                        };
-
-                        var nameBlock = new TextBlock
-                        {
-                            Text = !string.IsNullOrEmpty(f.Name) ? f.Name : (!string.IsNullOrEmpty(f.Path) ? System.IO.Path.GetFileName(f.Path) : $"Parte #{f.Index + 1}"),
-                            FontSize = 11,
-                            TextTrimming = TextTrimming.CharacterEllipsis,
-                            VerticalAlignment = VerticalAlignment.Center
-                        };
-                        ToolTipService.SetToolTip(nameBlock, f.Path ?? f.Name);
-                        Grid.SetColumn(nameBlock, 0);
-                        rowGrid.Children.Add(nameBlock);
-
-                        var dlBlock = new TextBlock
-                        {
-                            Text = TaskItemViewModel.FormatBytes(f.Downloaded),
-                            FontSize = 11,
-                            TextAlignment = TextAlignment.Right,
-                            Foreground = GetThemeSecondaryBrush(),
-                            VerticalAlignment = VerticalAlignment.Center
-                        };
-                        Grid.SetColumn(dlBlock, 1);
-                        rowGrid.Children.Add(dlBlock);
-
-                        var sizeBlock = new TextBlock
-                        {
-                            Text = TaskItemViewModel.FormatBytes(f.Size),
-                            FontSize = 11,
-                            TextAlignment = TextAlignment.Right,
-                            Foreground = GetThemeSecondaryBrush(),
-                            VerticalAlignment = VerticalAlignment.Center
-                        };
-                        Grid.SetColumn(sizeBlock, 2);
-                        rowGrid.Children.Add(sizeBlock);
-
-                        var progPanel = new StackPanel
-                        {
-                            Spacing = 2,
-                            VerticalAlignment = VerticalAlignment.Center,
-                            Margin = new Thickness(8, 0, 0, 0)
-                        };
-                        var pBar = new ProgressBar
-                        {
-                            Minimum = 0,
-                            Maximum = 100,
-                            Value = Math.Clamp(f.Progress * 100.0, 0.0, 100.0),
-                            Height = 4,
-                            Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 16, 185, 129))
-                        };
-                        var pText = new TextBlock
-                        {
-                            Text = $"{f.Progress * 100.0:0.#}%",
-                            FontSize = 10,
-                            HorizontalAlignment = HorizontalAlignment.Center,
-                            Foreground = GetThemeSecondaryBrush()
-                        };
-                        progPanel.Children.Add(pBar);
-                        progPanel.Children.Add(pText);
-                        Grid.SetColumn(progPanel, 3);
-                        rowGrid.Children.Add(progPanel);
-
-                        fileRowBindings[f.Index] = (dlBlock, pBar, pText);
-                        filesStack.Children.Add(rowGrid);
-                    }
-
-                    var filesContainer = new Border
-                    {
-                        BorderBrush = GetThemeBorderBrush(),
-                        BorderThickness = new Thickness(1),
-                        CornerRadius = new CornerRadius(6),
-                        Padding = new Thickness(4),
-                        Child = new ScrollViewer
-                        {
-                            MaxHeight = 180,
-                            Content = filesStack
-                        }
-                    };
-
-                    filesSection.Children.Add(headerGrid);
-                    filesSection.Children.Add(filesContainer);
-                    contentPanel.Children.Add(filesSection);
+                    BuildTorrentFilesUi(files);
                 }
                 else
                 {
-                    // Metadata resolving indicator
+                    // Metadata resolving indicator (dynamically replaced when metadata arrives)
                     var resolvingCard = new Border
                     {
                         Background = GetThemeCardBackgroundBrush(),
@@ -2413,22 +3620,26 @@ public sealed partial class MainWindow : Window
                         Text = task.IsActive ? "Risoluzione metadati e tabella delle parti in corso dalla rete P2P..." : "Dettagli file e parti disponibili dopo l'avvio del download.",
                         FontSize = 11,
                         Foreground = GetThemeSecondaryBrush(),
+                        TextWrapping = TextWrapping.Wrap,
                         VerticalAlignment = VerticalAlignment.Center
                     });
                     resolvingCard.Child = resolvingStack;
-                    contentPanel.Children.Add(resolvingCard);
+                    filesHost.Children.Add(resolvingCard);
                 }
             }
 
             // 7. Live real-time update timer while dialog is open (200 ms tick)
+            int dialogTickCounter = 0;
+            bool isFetchingFiles = false;
             liveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
-            liveTimer.Tick += (s, e) =>
+            liveTimer.Tick += async (s, e) =>
             {
                 if (!_isDialogOpen)
                 {
                     liveTimer?.Stop();
                     return;
                 }
+                dialogTickCounter++;
 
                 // Update Header
                 titleBlock.Text = task.Filename;
@@ -2473,8 +3684,33 @@ public sealed partial class MainWindow : Window
                     subvalBlockPeers.Text = $"({task.Seeds} Seed, {task.Peers} Peer connessi)";
                 }
 
-                // Update Torrent File Rows if active
-                if (isTorrent && task.Files != null && fileRowBindings.Count > 0)
+                // Dynamically populate Torrent File table if metadata resolved after dialog opened
+                if (isTorrent && fileRowBindings.Count == 0)
+                {
+                    if (task.Files != null && task.Files.Count > 0)
+                    {
+                        BuildTorrentFilesUi(task.Files);
+                    }
+                    else if (dialogTickCounter % 5 == 0 && !isFetchingFiles)
+                    {
+                        isFetchingFiles = true;
+                        try
+                        {
+                            var fetched = await ViewModel.GetTorrentFilesAsync(task.TaskId);
+                            if (_isDialogOpen && fetched != null && fetched.Count > 0)
+                            {
+                                task.Files = fetched;
+                                BuildTorrentFilesUi(fetched);
+                            }
+                        }
+                        catch { }
+                        finally
+                        {
+                            isFetchingFiles = false;
+                        }
+                    }
+                }
+                else if (isTorrent && task.Files != null && fileRowBindings.Count > 0)
                 {
                     foreach (var f in task.Files)
                     {
@@ -2496,6 +3732,7 @@ public sealed partial class MainWindow : Window
                 Content = new ScrollViewer
                 {
                     MaxHeight = isTorrent ? 540 : 440,
+                    Padding = new Thickness(0, 0, 12, 0),
                     Content = contentPanel
                 }
             };
@@ -2564,18 +3801,9 @@ public sealed partial class MainWindow : Window
             var result = await dialog.ShowAsync();
             if (result == ContentDialogResult.Primary)
             {
-                try
+                if (TryOpenHttpUrl(task.Url))
                 {
-                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                    {
-                        FileName = task.Url,
-                        UseShellExecute = true
-                    });
                     ViewModel.StatusMessage = $"Aperto nel browser: risolvi la verifica per {task.Filename}";
-                }
-                catch (Exception ex)
-                {
-                    System.Diagnostics.Debug.WriteLine($"[MainWindow] Could not launch browser: {ex.Message}");
                 }
             }
             else if (result == ContentDialogResult.Secondary)
@@ -2586,6 +3814,30 @@ public sealed partial class MainWindow : Window
         finally
         {
             _isDialogOpen = false;
+        }
+    }
+
+    private static bool TryOpenHttpUrl(string? url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            return false;
+        }
+
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = uri.AbsoluteUri,
+                UseShellExecute = true
+            });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[MainWindow] Could not launch browser: {ex.Message}");
+            return false;
         }
     }
 

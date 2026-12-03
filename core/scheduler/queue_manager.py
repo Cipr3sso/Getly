@@ -15,7 +15,7 @@ from core.engine.media_extractor import is_media_stream_url, MediaExtractor
 from core.engine.stream_downloader import StreamDownloadEngine
 from .task import DownloadTask, DownloadStatus
 from .state_store import StateStore
-from .categories import detect_category, get_category_subfolder, CATEGORY_TORRENTS, CATEGORY_ALIASES
+from .categories import detect_category, get_category_subfolder, CATEGORY_TORRENTS, CATEGORY_ALIASES, CATEGORY_OTHER
 
 logger = logging.getLogger(__name__)
 
@@ -432,11 +432,21 @@ class QueueManager:
         if is_torrent:
             task_category = CATEGORY_TORRENTS
         else:
-            # Detect category if not explicitly given, resolving aliases
-            raw_category = category
-            if raw_category and raw_category.strip().lower() in CATEGORY_ALIASES:
-                raw_category = CATEGORY_ALIASES[raw_category.strip().lower()]
+            # Detect category if not explicitly given, resolving aliases.
+            # Treat generic "Altro" / "Other" as unspecified so backend URL/filename
+            # and post-probe MIME/header detection can classify accurately.
+            raw_category = category.strip() if isinstance(category, str) else category
+            if raw_category:
+                norm_cat = raw_category.lower()
+                if norm_cat in ("altro", "other"):
+                    raw_category = None
+                elif norm_cat in CATEGORY_ALIASES:
+                    raw_category = CATEGORY_ALIASES[norm_cat]
             task_category = raw_category or detect_category(clean_filename or url)
+            if task_category == CATEGORY_OTHER and clean_filename and url:
+                url_detected = detect_category(url)
+                if url_detected != CATEGORY_OTHER:
+                    task_category = url_detected
 
         # Route to category subfolder if destination_dir not explicitly provided or is default
         if destination_dir is None or Path(destination_dir) == self.default_download_dir:
@@ -475,13 +485,24 @@ class QueueManager:
                         existing.referer = referer
                     if task_headers:
                         existing.headers = {**(existing.headers or {}), **task_headers}
-                    if clean_filename and (not existing.filename or existing.filename.startswith("download")):
+                    if clean_filename and (
+                        is_torrent or not existing.filename or existing.filename.startswith("download")
+                    ):
                         existing.filename = clean_filename
-                    if parsed_total_size > 0 and (not existing.total_size or existing.total_size <= 0):
+                    if parsed_total_size > 0 and (
+                        is_torrent or not existing.total_size or existing.total_size <= 0
+                    ):
                         existing.total_size = parsed_total_size
+                    if selected_files is not None:
+                        existing.selected_files = list(selected_files)
+                    if info_hash:
+                        existing.info_hash = info_hash
+                    if destination_dir is not None:
+                        existing.destination_dir = dest
                     if custom_format:
                         existing.custom_format = custom_format
 
+                    existing.created_at = time.time()
                     existing.error_message = None
                     existing.status = DownloadStatus.PENDING if (auto_start is not False and not start_paused) else DownloadStatus.PAUSED
                     self.state_store.save_task(existing)
@@ -537,6 +558,155 @@ class QueueManager:
                 logger.debug("Error in on_task_added callback: %s", exc)
 
         return task
+
+    async def add_urls_batch(self, items: List[Dict[str, Any]]) -> List[DownloadTask]:
+        """
+        Adds a batch of URL items with a single SQLite transaction and O(1) duplicate lookup,
+        avoiding N sequential pipe/DB roundtrips when enqueueing many Site Grabber or batch items.
+        """
+        if not items:
+            return []
+
+        resumable_statuses = (
+            DownloadStatus.FAILED,
+            DownloadStatus.PAUSED,
+            DownloadStatus.WAITING,
+            DownloadStatus.CANCELLED,
+            DownloadStatus.DELETED,
+        )
+        existing_by_url: Dict[str, DownloadTask] = {}
+        for t in self._tasks.values():
+            if t.status in resumable_statuses:
+                existing_by_url[t.url.strip()] = t
+
+        created_dirs: set[Path] = set()
+        batch_tasks: List[DownloadTask] = []
+        pending_to_queue: List[DownloadTask] = []
+        base_ts = time.time()
+
+        for idx, spec in enumerate(items):
+            raw_url = spec.get("url")
+            if not raw_url or not isinstance(raw_url, str) or not raw_url.strip():
+                continue
+
+            clean_url = raw_url.strip()
+            filename = spec.get("filename")
+            clean_filename = os.path.basename(str(filename).replace("\\", "/")) if filename else None
+            category = spec.get("category")
+            dest_dir_raw = spec.get("dest_dir")
+            destination_dir = Path(dest_dir_raw) if dest_dir_raw else None
+            start_paused = bool(spec.get("start_paused", False))
+            priority = int(spec.get("priority", 4))
+            total_size = int(spec.get("total_size") or 0)
+
+            parsed_total_size = total_size
+            if not parsed_total_size and "clen=" in clean_url:
+                try:
+                    qs = urllib.parse.parse_qs(urllib.parse.urlparse(clean_url).query)
+                    if "clen" in qs:
+                        parsed_total_size = int(qs["clen"][0])
+                except Exception:
+                    pass
+
+            is_stream = is_media_stream_url(clean_url)
+            is_torrent = (
+                clean_url.lower().startswith("magnet:")
+                or clean_url.lower().endswith(".torrent")
+                or (clean_filename and clean_filename.lower().endswith(".torrent"))
+                or category == CATEGORY_TORRENTS
+            )
+            resolved_task_type = "TORRENT" if is_torrent else ("STREAM" if is_stream else "HTTP")
+
+            if is_torrent:
+                task_category = CATEGORY_TORRENTS
+            elif is_stream and not category:
+                if clean_filename and clean_filename.lower().endswith((".mp3", ".m4a", ".flac", ".ogg", ".opus", ".wav", ".aac")):
+                    task_category = "Audio"
+                else:
+                    task_category = "Video"
+            else:
+                raw_category = category.strip() if isinstance(category, str) else category
+                if raw_category:
+                    norm_cat = raw_category.lower()
+                    if norm_cat in ("altro", "other"):
+                        raw_category = None
+                    elif norm_cat in CATEGORY_ALIASES:
+                        raw_category = CATEGORY_ALIASES[norm_cat]
+                task_category = raw_category or detect_category(clean_filename or clean_url)
+                if task_category == CATEGORY_OTHER and clean_filename and clean_url:
+                    url_detected = detect_category(clean_url)
+                    if url_detected != CATEGORY_OTHER:
+                        task_category = url_detected
+
+            if destination_dir is None or destination_dir == self.default_download_dir:
+                dest = get_category_subfolder(self.default_download_dir, task_category) if self.auto_categorize else self.default_download_dir
+            else:
+                dest = destination_dir
+
+            if dest not in created_dirs:
+                dest.mkdir(parents=True, exist_ok=True)
+                created_dirs.add(dest)
+
+            needs_confirmation = self.require_confirmation
+            threshold_bytes = self.confirmation_threshold_mb * 1024 * 1024
+            if self.confirmation_threshold_mb > 0 and parsed_total_size > threshold_bytes:
+                needs_confirmation = True
+
+            if needs_confirmation:
+                initial_status = DownloadStatus.WAITING
+            elif start_paused:
+                initial_status = DownloadStatus.PAUSED
+            else:
+                initial_status = DownloadStatus.PENDING
+
+            existing = existing_by_url.get(clean_url)
+            if existing is not None:
+                if clean_filename and (is_torrent or not existing.filename or existing.filename.startswith("download")):
+                    existing.filename = clean_filename
+                if parsed_total_size > 0 and (is_torrent or not existing.total_size or existing.total_size <= 0):
+                    existing.total_size = parsed_total_size
+                if destination_dir is not None:
+                    existing.destination_dir = dest
+                existing.created_at = base_ts + idx * 0.0001
+                existing.error_message = None
+                existing.status = DownloadStatus.PENDING if not start_paused else DownloadStatus.PAUSED
+                self._tasks[existing.task_id] = existing
+                batch_tasks.append(existing)
+                if existing.status == DownloadStatus.PENDING:
+                    pending_to_queue.append(existing)
+                continue
+
+            task = DownloadTask(
+                url=clean_url,
+                destination_dir=dest,
+                filename=clean_filename,
+                status=initial_status,
+                total_size=parsed_total_size,
+                category=task_category,
+                task_type=resolved_task_type,
+                priority=priority,
+                created_at=base_ts + idx * 0.0001,
+            )
+            self._tasks[task.task_id] = task
+            batch_tasks.append(task)
+            if initial_status == DownloadStatus.PENDING:
+                pending_to_queue.append(task)
+
+        if batch_tasks:
+            await asyncio.to_thread(self.state_store.save_tasks_batch, batch_tasks)
+            for t in pending_to_queue:
+                await self._task_queue.put(t)
+            if self.on_task_added:
+                for t in batch_tasks:
+                    try:
+                        res = self.on_task_added(t)
+                        if asyncio.iscoroutine(res):
+                            asyncio.create_task(res)
+                    except Exception:
+                        pass
+
+        logger.info("Batch-enqueued %d tasks (%d active PENDING)", len(batch_tasks), len(pending_to_queue))
+        return batch_tasks
 
     async def on_cnl_package(self, package: CNLDecryptedPackage) -> List[DownloadTask]:
         """
@@ -816,8 +986,7 @@ class QueueManager:
 
             if task.task_type == "TORRENT" or task.url.strip().startswith("magnet:") or task.url.strip().lower().endswith(".torrent"):
                 from core.engine.torrent_engine import TorrentDownloadEngine, TorrentSessionManager
-                interface_ips = [a.ip for a in self.session_pool.all_adapters]
-                session_mgr = TorrentSessionManager.get_instance(interface_ips=interface_ips)
+                session_mgr = TorrentSessionManager.get_instance(session_pool=self.session_pool)
                 engine = TorrentDownloadEngine(
                     task=task,
                     session_manager=session_mgr,
@@ -835,6 +1004,67 @@ class QueueManager:
                     custom_format=getattr(task, "custom_format", None),
                 )
             else:
+                def _on_info_resolved(info: Any) -> Tuple[Optional[str], Optional[str]]:
+                    changed = False
+                    resolved_name = getattr(info, "filename", None)
+                    mime_type = getattr(info, "content_type", None) or getattr(info, "mime_type", None)
+
+                    if resolved_name and resolved_name != "downloaded_file":
+                        if (
+                            not task.filename
+                            or task.filename == "downloaded_file"
+                            or ("." not in task.filename and "." in resolved_name)
+                        ):
+                            task.filename = resolved_name
+                            changed = True
+
+                    resolved_url = getattr(info, "url", None)
+                    if resolved_url and resolved_url != task.url:
+                        task.url = resolved_url
+                        changed = True
+
+                    resolved_size = getattr(info, "total_size", 0) or 0
+                    if task.total_size <= 0 and resolved_size > 0:
+                        task.total_size = resolved_size
+                        changed = True
+
+                    default_root = os.path.normcase(os.path.abspath(str(self.default_download_dir)))
+                    default_altro = os.path.normcase(
+                        os.path.abspath(str(get_category_subfolder(self.default_download_dir, CATEGORY_OTHER)))
+                    )
+                    curr_dir_norm = (
+                        os.path.normcase(os.path.abspath(task.destination_dir))
+                        if task.destination_dir
+                        else default_root
+                    )
+
+                    if not task.category or task.category == CATEGORY_OTHER or curr_dir_norm == default_altro:
+                        candidate = task.filename or resolved_name or task.url
+                        detected = detect_category(candidate, mime_type=mime_type)
+                        if detected == CATEGORY_OTHER and resolved_url:
+                            url_detected = detect_category(resolved_url, mime_type=mime_type)
+                            if url_detected != CATEGORY_OTHER:
+                                detected = url_detected
+
+                        if detected != CATEGORY_OTHER:
+                            if self.auto_categorize and curr_dir_norm in (default_root, default_altro):
+                                new_dir = get_category_subfolder(self.default_download_dir, detected)
+                                os.makedirs(new_dir, exist_ok=True)
+                                if task.destination_dir != str(new_dir):
+                                    task.destination_dir = str(new_dir)
+                                    changed = True
+                            if task.category != detected:
+                                task.category = detected
+                                changed = True
+
+                    if changed:
+                        try:
+                            self.state_store.save_task(task)
+                        except Exception as exc:
+                            logger.debug("Could not persist post-probe metadata for %s: %s", task.task_id, exc)
+
+                    return task.filename, task.destination_dir
+
                 engine = DownloadEngine(
                     url=task.url,
                     destination_dir=task.destination_dir,
@@ -849,6 +1079,7 @@ class QueueManager:
                     task_id=task.task_id,
                     state_store=self.state_store,
                     total_size=task.total_size,
+                    on_info_resolved=_on_info_resolved,
                 )
             self._active_engines[task.task_id] = engine
 

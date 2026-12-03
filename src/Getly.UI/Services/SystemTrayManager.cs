@@ -13,7 +13,7 @@ namespace Getly.UI.Services;
 /// Manages the Windows System Tray (Notification Area) icon and its context menu
 /// using native Win32 Shell_NotifyIconW and User32 APIs.
 /// </summary>
-public sealed class SystemTrayManager : IDisposable
+public sealed partial class SystemTrayManager : IDisposable
 {
     public const uint WM_USER = 0x0400;
     public const uint WM_TRAYICON = WM_USER + 2048;

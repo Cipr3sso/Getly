@@ -77,6 +77,7 @@ class DownloadEngine:
         task_id: Optional[str] = None,
         state_store: Optional[Any] = None,
         total_size: int = 0,
+        on_info_resolved: Optional[Any] = None,
     ):
         self.url = url
         self.destination_dir = Path(destination_dir)
@@ -94,6 +95,7 @@ class DownloadEngine:
         self.speed_limiter = speed_limiter or SpeedLimiter.get_instance()
         self.task_id = task_id
         self.state_store = state_store
+        self.on_info_resolved = on_info_resolved
 
         self.info: Optional[RemoteResourceInfo] = None
         self.storage: Optional[StorageEngine] = None
@@ -180,6 +182,20 @@ class DownloadEngine:
                             self.state_store.update_task_url(self.task_id, self.url)
                         except Exception as exc:
                             logger.debug("Could not update task url in state store: %s", exc)
+
+        if self.on_info_resolved and self.info:
+            try:
+                resolved_update = self.on_info_resolved(self.info)
+                if asyncio.iscoroutine(resolved_update):
+                    resolved_update = await resolved_update
+                if isinstance(resolved_update, tuple) and len(resolved_update) == 2:
+                    new_filename, new_dest_dir = resolved_update
+                    if new_filename:
+                        self.custom_filename = new_filename
+                    if new_dest_dir:
+                        self.destination_dir = Path(new_dest_dir)
+            except Exception as exc:
+                logger.warning("on_info_resolved callback failed: %s", exc)
 
         filepath = self.target_filepath
         assert filepath is not None

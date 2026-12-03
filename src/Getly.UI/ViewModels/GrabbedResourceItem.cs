@@ -1,6 +1,4 @@
 using CommunityToolkit.Mvvm.ComponentModel;
-using Microsoft.UI.Xaml.Media;
-using Windows.UI;
 
 namespace Getly.UI.ViewModels;
 
@@ -16,19 +14,21 @@ public partial class GrabbedResourceItem : ObservableObject
     private string _filename = string.Empty;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CategoryBackground))]
     private string _category = "Altro";
 
     [ObservableProperty]
     private string _sourceTag = "link";
 
-    public Brush CategoryBackground => Category switch
+    public string CategoryBackground => (Category ?? string.Empty).ToLowerInvariant() switch
     {
-        "Compressi" => new SolidColorBrush(Color.FromArgb(45, 245, 158, 11)), // Amber
-        "Documenti" => new SolidColorBrush(Color.FromArgb(45, 59, 130, 246)), // Blue
-        "Video" => new SolidColorBrush(Color.FromArgb(45, 239, 68, 68)),     // Red
-        "Audio" => new SolidColorBrush(Color.FromArgb(45, 168, 85, 247)),   // Purple
-        "Immagini" => new SolidColorBrush(Color.FromArgb(45, 16, 185, 129)), // Emerald
-        "Software" => new SolidColorBrush(Color.FromArgb(45, 14, 165, 233)), // Sky
-        _ => new SolidColorBrush(Color.FromArgb(40, 107, 114, 128))          // Gray
+        "compressi" or "archivio" or "zip" or "rar" or "7z" => "#D83B01",
+        "documenti" or "pdf" or "ebook" or "doc" => "#C42B1C",
+        "video" or "film" => "#0078D4",
+        "audio" or "musica" or "mp3" => "#8764B8",
+        "immagini_iso" or "immagini" or "iso" => "#107C10",
+        "programmi" or "software" or "exe" => "#008272",
+        "torrents" or "torrent" or "p2p" => "#A855F7",
+        _ => "#475569"
     };
 }

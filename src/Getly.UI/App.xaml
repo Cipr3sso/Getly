@@ -6,6 +6,136 @@
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+                <ResourceDictionary>
+                    <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#FF0369A1" />
+                    <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#FF0284C7" />
+                    <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#FF075985" />
+                    <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="#FF0369A1" />
+                    <SolidColorBrush x:Key="AccentTextFillColorSecondaryBrush" Color="#FF0284C7" />
+                    <SolidColorBrush x:Key="AccentTextFillColorTertiaryBrush" Color="#FF075985" />
+                    <SolidColorBrush x:Key="ToggleSwitchFillOn" Color="#FF0369A1" />
+                    <SolidColorBrush x:Key="ToggleSwitchStrokeOn" Color="#FF0369A1" />
+                    <SolidColorBrush x:Key="NavigationViewSelectionIndicatorForeground" Color="#FF0369A1" />
+                    <SolidColorBrush x:Key="AccentButtonBackground" Color="#FF0369A1" />
+                    <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillChecked" Color="#FF0369A1" />
+                    <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeChecked" Color="#FF0369A1" />
+                    <SolidColorBrush x:Key="ComboBoxItemPillFillBrush" Color="#FF0369A1" />
+                    <SolidColorBrush x:Key="SystemControlHighlightAccentBrush" Color="#FF0369A1" />
+                    <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="#FF0284C7" />
+                    <SolidColorBrush x:Key="ToggleSwitchStrokeOnPointerOver" Color="#FF0284C7" />
+                    <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="#FF0284C7" />
+                    <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPointerOver" Color="#FF0284C7" />
+                    <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeCheckedPointerOver" Color="#FF0284C7" />
+                    <SolidColorBrush x:Key="ToggleSwitchFillOnPressed" Color="#FF075985" />
+                    <SolidColorBrush x:Key="ToggleSwitchStrokeOnPressed" Color="#FF075985" />
+                    <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="#FF075985" />
+                    <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPressed" Color="#FF075985" />
+                    <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeCheckedPressed" Color="#FF075985" />
+                    <SolidColorBrush x:Key="HyperlinkButtonForeground" Color="#FF0369A1" />
+                    <SolidColorBrush x:Key="HyperlinkButtonForegroundPointerOver" Color="#FF0284C7" />
+                    <SolidColorBrush x:Key="HyperlinkButtonForegroundPressed" Color="#FF075985" />
+                    <LinearGradientBrush x:Key="TextControlBorderBrushFocused" MappingMode="Absolute" StartPoint="0,0" EndPoint="0,2">
+                        <LinearGradientBrush.RelativeTransform>
+                            <ScaleTransform ScaleY="-1" CenterY="0.5" />
+                        </LinearGradientBrush.RelativeTransform>
+                        <LinearGradientBrush.GradientStops>
+                            <GradientStop Offset="1.0" Color="#FF0369A1" />
+                            <GradientStop Offset="1.0" Color="#1E000000" />
+                        </LinearGradientBrush.GradientStops>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="BrandAccentBrush" Color="#FF0284C7" />
+                    <SolidColorBrush x:Key="BrandSecondaryBrush" Color="#FF0891B2" />
+                    <SolidColorBrush x:Key="BrandSoftFillBrush" Color="#140284C7" />
+                    <SolidColorBrush x:Key="BrandSoftBorderBrush" Color="#400284C7" />
+                    <SolidColorBrush x:Key="HeaderSurfaceBrush" Color="#0F0284C7" />
+                    <LinearGradientBrush x:Key="BrandGradientBrush" StartPoint="0,0" EndPoint="1,0">
+                        <GradientStop Color="#FF2563EB" Offset="0" />
+                        <GradientStop Color="#FF06B6D4" Offset="1" />
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="InfoAccentBrush" Color="#FF0284C7" />
+                    <SolidColorBrush x:Key="SuccessAccentBrush" Color="#FF059669" />
+                    <SolidColorBrush x:Key="SuccessSoftFillBrush" Color="#16059669" />
+                    <SolidColorBrush x:Key="SuccessSoftBorderBrush" Color="#59059669" />
+                    <SolidColorBrush x:Key="WarningAccentBrush" Color="#FFD97706" />
+                    <SolidColorBrush x:Key="DangerAccentBrush" Color="#FFDC2626" />
+                    <SolidColorBrush x:Key="PurpleAccentBrush" Color="#FF7C3AED" />
+                    <SolidColorBrush x:Key="CyanAccentBrush" Color="#FF0891B2" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#FF38BDF8" />
+                    <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#FF7DD3FC" />
+                    <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#FF0EA5E9" />
+                    <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="#FF38BDF8" />
+                    <SolidColorBrush x:Key="AccentTextFillColorSecondaryBrush" Color="#FF7DD3FC" />
+                    <SolidColorBrush x:Key="AccentTextFillColorTertiaryBrush" Color="#FF0EA5E9" />
+                    <SolidColorBrush x:Key="ToggleSwitchFillOn" Color="#FF38BDF8" />
+                    <SolidColorBrush x:Key="ToggleSwitchStrokeOn" Color="#FF38BDF8" />
+                    <SolidColorBrush x:Key="NavigationViewSelectionIndicatorForeground" Color="#FF38BDF8" />
+                    <SolidColorBrush x:Key="AccentButtonBackground" Color="#FF38BDF8" />
+                    <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillChecked" Color="#FF38BDF8" />
+                    <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeChecked" Color="#FF38BDF8" />
+                    <SolidColorBrush x:Key="ComboBoxItemPillFillBrush" Color="#FF38BDF8" />
+                    <SolidColorBrush x:Key="SystemControlHighlightAccentBrush" Color="#FF38BDF8" />
+                    <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="#FF7DD3FC" />
+                    <SolidColorBrush x:Key="ToggleSwitchStrokeOnPointerOver" Color="#FF7DD3FC" />
+                    <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="#FF7DD3FC" />
+                    <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPointerOver" Color="#FF7DD3FC" />
+                    <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeCheckedPointerOver" Color="#FF7DD3FC" />
+                    <SolidColorBrush x:Key="ToggleSwitchFillOnPressed" Color="#FF0EA5E9" />
+                    <SolidColorBrush x:Key="ToggleSwitchStrokeOnPressed" Color="#FF0EA5E9" />
+                    <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="#FF0EA5E9" />
+                    <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPressed" Color="#FF0EA5E9" />
+                    <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeCheckedPressed" Color="#FF0EA5E9" />
+                    <SolidColorBrush x:Key="HyperlinkButtonForeground" Color="#FF38BDF8" />
+                    <SolidColorBrush x:Key="HyperlinkButtonForegroundPointerOver" Color="#FF7DD3FC" />
+                    <SolidColorBrush x:Key="HyperlinkButtonForegroundPressed" Color="#FF0EA5E9" />
+                    <LinearGradientBrush x:Key="TextControlBorderBrushFocused" MappingMode="Absolute" StartPoint="0,0" EndPoint="0,2">
+                        <LinearGradientBrush.RelativeTransform>
+                            <ScaleTransform ScaleY="-1" CenterY="0.5" />
+                        </LinearGradientBrush.RelativeTransform>
+                        <LinearGradientBrush.GradientStops>
+                            <GradientStop Offset="1.0" Color="#FF38BDF8" />
+                            <GradientStop Offset="1.0" Color="#18FFFFFF" />
+                        </LinearGradientBrush.GradientStops>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="BrandAccentBrush" Color="#FF38BDF8" />
+                    <SolidColorBrush x:Key="BrandSecondaryBrush" Color="#FF22D3EE" />
+                    <SolidColorBrush x:Key="BrandSoftFillBrush" Color="#1F38BDF8" />
+                    <SolidColorBrush x:Key="BrandSoftBorderBrush" Color="#4D38BDF8" />
+                    <SolidColorBrush x:Key="HeaderSurfaceBrush" Color="#1438BDF8" />
+                    <LinearGradientBrush x:Key="BrandGradientBrush" StartPoint="0,0" EndPoint="1,0">
+                        <GradientStop Color="#FF3B82F6" Offset="0" />
+                        <GradientStop Color="#FF06B6D4" Offset="1" />
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="InfoAccentBrush" Color="#FF38BDF8" />
+                    <SolidColorBrush x:Key="SuccessAccentBrush" Color="#FF34D399" />
+                    <SolidColorBrush x:Key="SuccessSoftFillBrush" Color="#1F10B981" />
+                    <SolidColorBrush x:Key="SuccessSoftBorderBrush" Color="#6610B981" />
+                    <SolidColorBrush x:Key="WarningAccentBrush" Color="#FFFBBF24" />
+                    <SolidColorBrush x:Key="DangerAccentBrush" Color="#FFF87171" />
+                    <SolidColorBrush x:Key="PurpleAccentBrush" Color="#FFA78BFA" />
+                    <SolidColorBrush x:Key="CyanAccentBrush" Color="#FF22D3EE" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="HighContrast">
+                    <StaticResource x:Key="BrandAccentBrush" ResourceKey="SystemColorHighlightColorBrush" />
+                    <StaticResource x:Key="BrandSecondaryBrush" ResourceKey="SystemColorHighlightColorBrush" />
+                    <StaticResource x:Key="BrandGradientBrush" ResourceKey="SystemColorHighlightColorBrush" />
+                    <StaticResource x:Key="BrandSoftFillBrush" ResourceKey="SystemColorButtonFaceColorBrush" />
+                    <StaticResource x:Key="BrandSoftBorderBrush" ResourceKey="SystemColorWindowTextColorBrush" />
+                    <StaticResource x:Key="HeaderSurfaceBrush" ResourceKey="SystemColorButtonFaceColorBrush" />
+                    <StaticResource x:Key="InfoAccentBrush" ResourceKey="SystemColorHighlightColorBrush" />
+                    <StaticResource x:Key="SuccessAccentBrush" ResourceKey="SystemColorHighlightColorBrush" />
+                    <StaticResource x:Key="SuccessSoftFillBrush" ResourceKey="SystemColorButtonFaceColorBrush" />
+                    <StaticResource x:Key="SuccessSoftBorderBrush" ResourceKey="SystemColorWindowTextColorBrush" />
+                    <StaticResource x:Key="WarningAccentBrush" ResourceKey="SystemColorHighlightColorBrush" />
+                    <StaticResource x:Key="DangerAccentBrush" ResourceKey="SystemColorHighlightColorBrush" />
+                    <StaticResource x:Key="PurpleAccentBrush" ResourceKey="SystemColorHighlightColorBrush" />
+                    <StaticResource x:Key="CyanAccentBrush" ResourceKey="SystemColorHighlightColorBrush" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+                </ResourceDictionary>
             </ResourceDictionary.MergedDictionaries>
         </ResourceDictionary>
     </Application.Resources>

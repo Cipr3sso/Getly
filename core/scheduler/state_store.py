@@ -24,9 +24,9 @@ class StateStore:
 
     @contextmanager
     def _get_connection(self) -> Generator[sqlite3.Connection, None, None]:
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=15.0)
         try:
-            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA busy_timeout=15000;")
             conn.execute("PRAGMA synchronous=NORMAL;")
             with conn:
                 yield conn
@@ -46,6 +46,7 @@ class StateStore:
 
     def _init_db(self) -> None:
         with self._get_connection() as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute("""
             CREATE TABLE IF NOT EXISTS tasks (
                 task_id TEXT PRIMARY KEY,
@@ -116,8 +117,19 @@ class StateStore:
             """)
             conn.commit()
 
-    def save_task(self, task: DownloadTask) -> None:
-        # Defensively sanitize numeric and collection parameters for SQLite
+    _TASK_UPSERT_SQL = """
+    INSERT OR REPLACE INTO tasks (
+        task_id, url, destination_dir, package_name, filename,
+        status, total_size, downloaded_bytes, etag, error_message, created_at,
+        cookies, referer, user_agent, category,
+        task_type, seeds, peers, upload_speed_bps, pieces_total, pieces_completed,
+        info_hash, selected_files, priority, files_status, headers, custom_format
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+    """
+
+    @staticmethod
+    def _serialize_task_row(task: DownloadTask) -> Tuple:
+        """Normalizes a DownloadTask into a SQLite parameter tuple."""
         p_total = int(task.pieces_total) if isinstance(task.pieces_total, (int, float)) else 0
         if isinstance(task.pieces_completed, (int, float)):
             p_completed = int(task.pieces_completed)
@@ -164,44 +176,49 @@ class StateStore:
         else:
             headers_json = None
 
+        return (
+            task.task_id,
+            task.url,
+            str(task.destination_dir),
+            task.package_name,
+            task.filename,
+            task.status.value,
+            int(task.total_size) if isinstance(task.total_size, (int, float)) else 0,
+            int(task.downloaded_bytes) if isinstance(task.downloaded_bytes, (int, float)) else 0,
+            task.etag,
+            task.error_message,
+            task.created_at,
+            task.cookies,
+            task.referer,
+            task.user_agent,
+            task.category,
+            task.task_type or "HTTP",
+            seeds,
+            peers,
+            up_speed,
+            p_total,
+            p_completed,
+            task.info_hash,
+            sel_files_json,
+            prio,
+            files_status_json,
+            headers_json,
+            getattr(task, "custom_format", None),
+        )
+
+    def save_task(self, task: DownloadTask) -> None:
+        row = self._serialize_task_row(task)
         with self._get_connection() as conn:
-            conn.execute("""
-            INSERT OR REPLACE INTO tasks (
-                task_id, url, destination_dir, package_name, filename,
-                status, total_size, downloaded_bytes, etag, error_message, created_at,
-                cookies, referer, user_agent, category,
-                task_type, seeds, peers, upload_speed_bps, pieces_total, pieces_completed,
-                info_hash, selected_files, priority, files_status, headers, custom_format
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-            """, (
-                task.task_id,
-                task.url,
-                str(task.destination_dir),
-                task.package_name,
-                task.filename,
-                task.status.value,
-                int(task.total_size) if isinstance(task.total_size, (int, float)) else 0,
-                int(task.downloaded_bytes) if isinstance(task.downloaded_bytes, (int, float)) else 0,
-                task.etag,
-                task.error_message,
-                task.created_at,
-                task.cookies,
-                task.referer,
-                task.user_agent,
-                task.category,
-                task.task_type or "HTTP",
-                seeds,
-                peers,
-                up_speed,
-                p_total,
-                p_completed,
-                task.info_hash,
-                sel_files_json,
-                prio,
-                files_status_json,
-                headers_json,
-                getattr(task, "custom_format", None),
-            ))
+            conn.execute(self._TASK_UPSERT_SQL, row)
+            conn.commit()
+
+    def save_tasks_batch(self, tasks: List[DownloadTask]) -> None:
+        """Persists a batch of tasks inside a single SQLite transaction."""
+        if not tasks:
+            return
+        rows = [self._serialize_task_row(t) for t in tasks]
+        with self._get_connection() as conn:
+            conn.executemany(self._TASK_UPSERT_SQL, rows)
             conn.commit()
 
     def update_task_progress(self, task_id: str, downloaded_bytes: int, status: DownloadStatus) -> None:

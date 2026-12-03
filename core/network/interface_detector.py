@@ -1,3 +1,4 @@
+import ipaddress
 import sys
 import socket
 import logging
@@ -85,13 +86,36 @@ class InterfaceDetector:
         Uses a connectionless UDP socket connect query (no traffic is sent).
         """
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.connect(("8.8.8.8", 80))
-            ip = s.getsockname()[0]
-            s.close()
-            return ip
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("8.8.8.8", 80))
+                return s.getsockname()[0]
         except Exception:
             return None
+
+    @staticmethod
+    def has_active_ipv6() -> bool:
+        """
+        Returns True if at least one active non-loopback network interface has a
+        valid routable global IPv6 address (excluding link-local fe80:: and ::1).
+        """
+        try:
+            stats = psutil.net_if_stats()
+            for iface_name, addrs in psutil.net_if_addrs().items():
+                st = stats.get(iface_name)
+                if not st or not st.isup:
+                    continue
+                for addr in addrs:
+                    if addr.family == socket.AF_INET6 and addr.address:
+                        clean_addr = addr.address.split("%")[0].strip()
+                        try:
+                            ip_obj = ipaddress.ip_address(clean_addr)
+                            if ip_obj.version == 6 and ip_obj.is_global:
+                                return True
+                        except ValueError:
+                            continue
+        except Exception as exc:
+            logger.debug("Error checking active IPv6 connectivity: %s", exc)
+        return False
 
     @classmethod
     def _is_excluded_adapter(cls, adapter: NetworkAdapter) -> bool:

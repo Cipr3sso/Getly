@@ -112,6 +112,71 @@ EXTENSION_MAP: Dict[str, str] = {
     ".webp": CATEGORY_IMAGES_ISO,
     ".avif": CATEGORY_IMAGES_ISO,
     # Torrents
+    # Compound archives
+    ".tbz": CATEGORY_COMPRESSED,
+    ".tbz2": CATEGORY_COMPRESSED,
+    ".txz": CATEGORY_COMPRESSED,
+    ".tlz": CATEGORY_COMPRESSED,
+    ".tzst": CATEGORY_COMPRESSED,
+    ".tlz4": CATEGORY_COMPRESSED,
+    ".zst": CATEGORY_COMPRESSED,
+    ".zstd": CATEGORY_COMPRESSED,
+    ".lz4": CATEGORY_COMPRESSED,
+    ".lzma": CATEGORY_COMPRESSED,
+    # Additional installers / runtimes
+    ".jar": CATEGORY_PROGRAMS,
+    ".msix": CATEGORY_PROGRAMS,
+    ".msixbundle": CATEGORY_PROGRAMS,
+    ".appx": CATEGORY_PROGRAMS,
+    ".appxbundle": CATEGORY_PROGRAMS,
+    ".vbs": CATEGORY_PROGRAMS,
+    ".ps1": CATEGORY_PROGRAMS,
+    ".cmd": CATEGORY_PROGRAMS,
+    # Code, markup & office/ebook docs
+    ".html": CATEGORY_DOCUMENTS,
+    ".htm": CATEGORY_DOCUMENTS,
+    ".xhtml": CATEGORY_DOCUMENTS,
+    ".c": CATEGORY_DOCUMENTS,
+    ".h": CATEGORY_DOCUMENTS,
+    ".cpp": CATEGORY_DOCUMENTS,
+    ".hpp": CATEGORY_DOCUMENTS,
+    ".cc": CATEGORY_DOCUMENTS,
+    ".cs": CATEGORY_DOCUMENTS,
+    ".py": CATEGORY_DOCUMENTS,
+    ".js": CATEGORY_DOCUMENTS,
+    ".mjs": CATEGORY_DOCUMENTS,
+    ".jsx": CATEGORY_DOCUMENTS,
+    ".tsx": CATEGORY_DOCUMENTS,
+    ".css": CATEGORY_DOCUMENTS,
+    ".scss": CATEGORY_DOCUMENTS,
+    ".json": CATEGORY_DOCUMENTS,
+    ".jsonl": CATEGORY_DOCUMENTS,
+    ".xml": CATEGORY_DOCUMENTS,
+    ".yaml": CATEGORY_DOCUMENTS,
+    ".yml": CATEGORY_DOCUMENTS,
+    ".toml": CATEGORY_DOCUMENTS,
+    ".ini": CATEGORY_DOCUMENTS,
+    ".cfg": CATEGORY_DOCUMENTS,
+    ".conf": CATEGORY_DOCUMENTS,
+    ".log": CATEGORY_DOCUMENTS,
+    ".sql": CATEGORY_DOCUMENTS,
+    ".sh": CATEGORY_DOCUMENTS,
+    ".tex": CATEGORY_DOCUMENTS,
+    ".epub": CATEGORY_DOCUMENTS,
+    ".mobi": CATEGORY_DOCUMENTS,
+    ".odt": CATEGORY_DOCUMENTS,
+    ".ods": CATEGORY_DOCUMENTS,
+    ".odp": CATEGORY_DOCUMENTS,
+    ".tsv": CATEGORY_DOCUMENTS,
+    # Additional images
+    ".tif": CATEGORY_IMAGES_ISO,
+    ".tiff": CATEGORY_IMAGES_ISO,
+    ".heic": CATEGORY_IMAGES_ISO,
+    ".heif": CATEGORY_IMAGES_ISO,
+    ".raw": CATEGORY_IMAGES_ISO,
+    ".cr2": CATEGORY_IMAGES_ISO,
+    ".nef": CATEGORY_IMAGES_ISO,
+    ".dng": CATEGORY_IMAGES_ISO,
     ".torrent": CATEGORY_TORRENTS,
 }
 
@@ -153,20 +218,62 @@ CATEGORY_COLORS: Dict[str, Dict[str, str]] = {
 }
 
 
+def _extract_filename_from_disposition(raw_disp: str) -> str:
+    """Extracts a filename from a Content-Disposition header or query parameter."""
+    try:
+        disp = urllib.parse.unquote(raw_disp)
+        for part in disp.split(";"):
+            p = part.strip()
+            p_low = p.lower()
+            if p_low.startswith("filename*="):
+                val = p.split("=", 1)[1].strip().strip("\"'")
+                if "''" in val:
+                    val = val.split("''", 1)[1]
+                return posixpath.basename(urllib.parse.unquote(val))
+            if p_low.startswith("filename="):
+                val = p.split("=", 1)[1].strip().strip("\"'")
+                return posixpath.basename(urllib.parse.unquote(val))
+    except Exception:
+        pass
+    return ""
+
+
 def _extract_filename_from_url(url: str) -> str:
-    """Extracts the candidate filename from path or query string."""
+    """Extracts the candidate filename from path, signed-URL query params, or fragment."""
     try:
         parsed = urllib.parse.urlparse(url)
-        # Check query string for common filename parameters
         query = urllib.parse.parse_qs(parsed.query)
-        for key in ("filename", "file", "name", "fn", "download"):
+
+        # Signed URLs (S3, R2, B2, Azure, GitHub) often carry filename inside disposition params
+        for key, vals in query.items():
+            if key.lower() in ("rscd", "response-content-disposition") and vals:
+                for raw_disp in vals:
+                    candidate = _extract_filename_from_disposition(raw_disp)
+                    if "." in candidate:
+                        return candidate
+
+        # Common direct filename query parameters
+        for key in ("filename", "file", "name", "fn", "download", "attname"):
             if key in query and query[key]:
-                candidate = query[key][0]
+                candidate = posixpath.basename(urllib.parse.unquote(query[key][0]))
                 if "." in candidate:
                     return candidate
 
         # Fallback to posix path basename
-        path_name = posixpath.basename(parsed.path)
+        path_name = posixpath.basename(urllib.parse.unquote(parsed.path))
+        if path_name and "." in path_name:
+            return path_name
+
+        # Check URL fragment (e.g. #archive.zip) when path lacked an extension
+        if parsed.fragment:
+            frag_name = posixpath.basename(urllib.parse.unquote(parsed.fragment.split("?")[0]))
+            if frag_name and "." in frag_name:
+                frag_ext = posixpath.splitext(frag_name)[1].lower()
+                if frag_ext in EXTENSION_MAP or frag_name.lower().endswith(
+                    (".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz4", ".tar.lzma")
+                ):
+                    return frag_name
+
         if path_name:
             return path_name
     except Exception:
@@ -184,9 +291,42 @@ def detect_category(filename_or_url: str, mime_type: Optional[str] = None) -> st
     if clean_target.startswith("magnet:") or clean_target.lower().endswith(".torrent"):
         return CATEGORY_TORRENTS
 
-    # 1. Check direct MIME type if provided
+    # 1. Extract candidate filename early so container formats (.jar, .msix, .xlsx)
+    # are not misclassified by a generic application/zip MIME header.
+    candidate = clean_target
+    if clean_target.startswith("http://") or clean_target.startswith("https://"):
+        candidate = _extract_filename_from_url(clean_target)
+    candidate_lower = candidate.lower()
+
+    # Check compound archive extensions explicitly (e.g. .tar.gz, .tar.bz2, .tar.zst)
+    if candidate_lower.endswith(
+        (".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz4", ".tar.lzma")
+    ):
+        return CATEGORY_COMPRESSED
+
+    ext_category: Optional[str] = None
+    ext = Path(candidate_lower).suffix
+    if ext in EXTENSION_MAP:
+        ext_category = EXTENSION_MAP[ext]
+    else:
+        # Regex search for known extension in candidate string (e.g., file.zip?version=1)
+        for known_ext, cat in EXTENSION_MAP.items():
+            escaped_ext = re.escape(known_ext)
+            if re.search(rf"{escaped_ext}(?:[?&#/]|$)", candidate_lower):
+                ext_category = cat
+                break
+
+    # 2. Check MIME type when provided
     if mime_type:
         clean_mime = mime_type.split(";")[0].strip().lower()
+        # Let explicit non-archive extensions (.jar, .msix, .xlsx, etc.) beat generic zip/octet-stream headers
+        if ext_category and clean_mime in (
+            "application/octet-stream",
+            "application/zip",
+            "application/x-zip-compressed",
+            "text/plain",
+        ):
+            return ext_category
         if clean_mime in MIME_MAP:
             return MIME_MAP[clean_mime]
         if clean_mime.startswith("video/"):
@@ -197,27 +337,57 @@ def detect_category(filename_or_url: str, mime_type: Optional[str] = None) -> st
             return CATEGORY_IMAGES_ISO
         if "wordprocessingml" in clean_mime or "spreadsheetml" in clean_mime or "presentationml" in clean_mime:
             return CATEGORY_DOCUMENTS
+        if any(
+            m in clean_mime
+            for m in (
+                "java-archive",
+                "x-msdownload",
+                "x-msi",
+                "x-ms-installer",
+                "portable-executable",
+                "x-executable",
+                "vnd.microsoft.appx",
+                "msix",
+            )
+        ):
+            return CATEGORY_PROGRAMS
+        if any(
+            m in clean_mime
+            for m in (
+                "x-zstd",
+                "application/zstd",
+                "x-lz4",
+                "x-tar",
+                "x-gzip",
+                "application/gzip",
+                "x-bzip2",
+                "x-xz",
+                "x-7z-compressed",
+                "vnd.rar",
+                "x-rar-compressed",
+                "application/zip",
+                "x-zip-compressed",
+            )
+        ):
+            return CATEGORY_COMPRESSED
+        if clean_mime in (
+            "text/html",
+            "application/xhtml+xml",
+            "application/json",
+            "application/xml",
+            "text/xml",
+            "text/csv",
+            "text/markdown",
+            "text/x-c",
+            "text/x-c++",
+            "text/x-python",
+            "application/javascript",
+            "text/javascript",
+        ):
+            return CATEGORY_DOCUMENTS
 
-    # 2. Extract candidate filename
-    candidate = clean_target
-    if clean_target.startswith("http://") or clean_target.startswith("https://"):
-        candidate = _extract_filename_from_url(clean_target)
-
-    # 3. Check extension
-    candidate_lower = candidate.lower()
-    # Check compound extensions (e.g., .tar.gz)
-    if candidate_lower.endswith(".tar.gz") or candidate_lower.endswith(".tar.bz2") or candidate_lower.endswith(".tar.xz"):
-        return CATEGORY_COMPRESSED
-
-    ext = Path(candidate_lower).suffix
-    if ext in EXTENSION_MAP:
-        return EXTENSION_MAP[ext]
-
-    # Regex search for known extension in candidate string (e.g., file.zip?version=1)
-    for known_ext, cat in EXTENSION_MAP.items():
-        escaped_ext = re.escape(known_ext)
-        if re.search(rf"{escaped_ext}(?:[?&#/]|$)", candidate_lower):
-            return cat
+    if ext_category:
+        return ext_category
 
     return CATEGORY_OTHER
 

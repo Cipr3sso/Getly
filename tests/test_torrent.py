@@ -434,3 +434,375 @@ async def test_queue_manager_torrent_files_status_and_db(tmp_path: Path):
         await pool.close()
 
 
+def test_torrent_session_limits_and_ipv6_fallback(monkeypatch):
+    from core.network.interface_detector import InterfaceDetector
+
+    if TorrentSessionManager._instance is not None:
+        TorrentSessionManager._instance.close()
+
+    try:
+        # Simulate no VPN and no IPv6 connectivity
+        monkeypatch.setattr(InterfaceDetector, "detect_all_adapters", classmethod(lambda cls: []))
+        monkeypatch.setattr(InterfaceDetector, "has_active_ipv6", staticmethod(lambda: False))
+
+        mgr = TorrentSessionManager.get_instance(interface_ips=["192.168.1.10"], vpn_shield=False)
+        sett = mgr.session.get_settings()
+
+        assert sett.get("connections_limit") == 100
+        assert sett.get("max_peerlist_size") == 1000
+        assert sett.get("max_paused_peerlist_size") == 300
+        assert sett.get("active_downloads") == 6
+        assert sett.get("active_seeds") == 4
+        assert sett.get("active_limit") == 12
+        assert sett.get("connection_speed") == 15
+        assert sett.get("half_open_limit") == 20
+        assert sett.get("active_dht_limit") == 40
+        assert sett.get("active_tracker_limit") == 200
+        assert sett.get("dht_max_fail_count") == 10
+        assert sett.get("listen_interfaces") == "0.0.0.0:6881"
+        assert "[::]:6881" not in sett.get("listen_interfaces", "")
+
+        # Now simulate active IPv6 connectivity and change interface_ips to trigger re-apply
+        monkeypatch.setattr(InterfaceDetector, "has_active_ipv6", staticmethod(lambda: True))
+        mgr2 = TorrentSessionManager.get_instance(interface_ips=["192.168.1.11"], vpn_shield=False)
+        assert mgr2 is mgr
+        assert "[::]:6881" in mgr2.session.get_settings().get("listen_interfaces", "")
+    finally:
+        if TorrentSessionManager._instance is not None:
+            TorrentSessionManager._instance.close()
+
+
+def test_torrent_get_instance_preserves_state_and_skips_redundant_reapply(monkeypatch):
+    from unittest.mock import patch
+    from core.network.interface_detector import InterfaceDetector
+
+    if TorrentSessionManager._instance is not None:
+        TorrentSessionManager._instance.close()
+
+    try:
+        monkeypatch.setattr(InterfaceDetector, "detect_all_adapters", classmethod(lambda cls: []))
+        monkeypatch.setattr(InterfaceDetector, "has_active_ipv6", staticmethod(lambda: False))
+
+        lan = NetworkAdapter(name="Ethernet", ip="192.168.1.50", if_index=10, is_vpn=False)
+        pool = MultiInterfaceSessionPool([lan], vpn_shield_enabled=False)
+
+        mgr = TorrentSessionManager.get_instance(session_pool=pool)
+        assert mgr.vpn_shield is False
+        assert mgr.interface_ips == ["192.168.1.50"]
+
+        with patch.object(mgr, "_apply_interface_settings", wraps=mgr._apply_interface_settings) as spy_apply, \
+             patch.object(mgr, "_add_dht_routers", wraps=mgr._add_dht_routers) as spy_dht:
+            # 1. Calling get_instance() with NO args (like pipe_server.set_download_rate_limit)
+            # must NOT reset vpn_shield to True and must NOT re-apply settings or DHT routers.
+            same_mgr = TorrentSessionManager.get_instance()
+            assert same_mgr is mgr
+            assert mgr.vpn_shield is False
+            assert spy_apply.call_count == 0
+            assert spy_dht.call_count == 0
+
+            # 2. Calling get_instance(session_pool=pool) again with identical state must also be a no-op
+            same_mgr2 = TorrentSessionManager.get_instance(session_pool=pool)
+            assert same_mgr2 is mgr
+            assert spy_apply.call_count == 0
+            assert spy_dht.call_count == 0
+
+            # 3. Changing vpn_shield triggers exactly one re-apply
+            mgr.set_download_rate_limit(0)
+            pool.vpn_shield_enabled = True
+            changed_mgr = TorrentSessionManager.get_instance(session_pool=pool)
+            assert changed_mgr is mgr
+            assert mgr.vpn_shield is True
+            assert spy_apply.call_count == 1
+    finally:
+        if TorrentSessionManager._instance is not None:
+            TorrentSessionManager._instance.close()
+
+
+@pytest.mark.asyncio
+async def test_queue_manager_passes_session_pool_to_torrent_session_manager(tmp_path: Path):
+    from unittest.mock import patch, AsyncMock
+
+    lan1 = NetworkAdapter(name="Ethernet", ip="192.168.1.50", if_index=10, is_vpn=False)
+    lan2 = NetworkAdapter(name="Wi-Fi", ip="192.168.1.51", if_index=11, is_vpn=False)
+    pool = MultiInterfaceSessionPool([lan1, lan2], vpn_shield_enabled=False)
+    pool.disable_adapter("Wi-Fi")
+
+    store = StateStore(tmp_path / "qm_torrent_pool.db")
+    qm = QueueManager(session_pool=pool, state_store=store, default_download_dir=tmp_path)
+
+    captured_kwargs = {}
+
+    def fake_get_instance(*args, **kwargs):
+        captured_kwargs["args"] = args
+        captured_kwargs["kwargs"] = kwargs
+        mock_mgr = MagicMock()
+        mock_mgr.interface_ips = [a.ip for a in pool.active_adapters]
+        return mock_mgr
+
+    task = DownloadTask(
+        url="magnet:?xt=urn:btih:2222222222222222222222222222222222222222&dn=PoolTest",
+        destination_dir=tmp_path,
+        filename="PoolTest",
+        task_type="TORRENT",
+        category=CATEGORY_TORRENTS,
+    )
+
+    try:
+        qm._task_queue.put_nowait(task)
+        with patch("core.engine.torrent_engine.TorrentSessionManager.get_instance", side_effect=fake_get_instance), \
+             patch("core.engine.torrent_engine.TorrentDownloadEngine.start", new=AsyncMock(return_value=True)):
+            await qm._run_task_guarded(task)
+
+        assert captured_kwargs["kwargs"].get("session_pool") is pool
+        assert "interface_ips" not in captured_kwargs["kwargs"]
+        # Verify TorrentSessionManager resolves only the enabled adapter IP when session_pool is passed
+        real_mgr = TorrentSessionManager.get_instance(session_pool=pool)
+        try:
+            assert real_mgr.interface_ips == ["192.168.1.50"]
+            assert real_mgr.vpn_shield is False
+        finally:
+            real_mgr.close()
+    finally:
+        await pool.close()
+
+
+def test_get_system_primary_ip_always_closes_udp_socket(monkeypatch):
+    import socket as sock_mod
+    from core.network.interface_detector import InterfaceDetector
+
+    mock_sock = MagicMock()
+    mock_sock.__enter__.return_value = mock_sock
+    mock_sock.__exit__.return_value = False
+    mock_sock.connect.side_effect = OSError("Network unreachable")
+
+    monkeypatch.setattr(sock_mod, "socket", MagicMock(return_value=mock_sock))
+    res = InterfaceDetector.get_system_primary_ip()
+
+    assert res is None
+    mock_sock.__enter__.assert_called_once()
+    mock_sock.__exit__.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_torrent_pieces_total_vs_completed_and_files_status(tmp_path: Path):
+    """
+    Verifies pieces_total uses torrent_info.num_pieces() (not status.num_pieces which is completed count),
+    pieces_completed tracks completed pieces, and files_status populates when metadata arrives.
+    """
+    torrent_path = tmp_path / "pieces_test.torrent"
+    fs = lt.file_storage()
+    fs.add_file("Pack/file1.bin", 65536)
+    fs.add_file("Pack/file2.bin", 32768)
+    ct = lt.create_torrent(fs, piece_size=16384)
+    for i in range(ct.num_pieces()):
+        ct.set_hash(i, b"12345678901234567890")
+    torrent_path.write_bytes(lt.bencode(ct.generate()))
+
+    task = DownloadTask(
+        url=str(torrent_path),
+        destination_dir=tmp_path / "dl",
+        task_type="TORRENT",
+        category=CATEGORY_TORRENTS,
+    )
+
+    mock_ti = lt.torrent_info(str(torrent_path))
+    expected_total_pieces = mock_ti.num_pieces()
+    assert expected_total_pieces >= 6
+
+    mock_status = MagicMock()
+    mock_status.has_metadata = True
+    mock_status.num_seeds = 4
+    mock_status.num_peers = 5
+    mock_status.download_rate = 7_100_000.0
+    mock_status.upload_rate = 2400.0
+    # In libtorrent, status.num_pieces is COMPLETED pieces (e.g. 2), while status.pieces has len == total
+    mock_status.num_pieces = 2
+    mock_status.pieces = [True, True] + [False] * (expected_total_pieces - 2)
+    mock_status.is_finished = False
+    mock_status.total_wanted = mock_ti.total_size()
+    mock_status.total_wanted_done = 32768
+    mock_status.total = mock_ti.total_size()
+    mock_status.total_done = 32768
+
+    mock_handle = MagicMock()
+    mock_handle.is_valid.return_value = True
+    mock_handle.status.return_value = mock_status
+    mock_handle.torrent_file.return_value = mock_ti
+    mock_handle.info_hash.return_value = mock_ti.info_hash()
+    mock_handle.file_progress.return_value = [32768, 0]
+    mock_handle.file_priority.return_value = 4
+    mock_handle.flags.return_value = 0
+
+    mock_mgr = MagicMock()
+    mock_mgr.interface_ips = ["10.5.0.2"]
+    mock_mgr.add_torrent.return_value = mock_handle
+
+    engine = TorrentDownloadEngine(task=task, session_manager=mock_mgr)
+    run_task = asyncio.create_task(engine.start())
+    await asyncio.sleep(0.2)
+    await engine.cancel()
+    await run_task
+
+    assert task.pieces_total == expected_total_pieces
+    assert task.pieces_completed == 2
+    assert task.pieces_total != task.pieces_completed
+    assert task.files_status is not None
+    assert len(task.files_status) == 2
+    assert task.files_status[0]["name"] == "file1.bin"
+    assert task.files_status[1]["name"] == "file2.bin"
+
+
+@pytest.mark.asyncio
+async def test_resolve_metadata_magnet_flags_and_duplicate_safety(tmp_path: Path):
+    """
+    Verifies resolve_metadata sets metadata-only flags (clears paused/auto_managed,
+    sets upload_mode | default_dont_download | stop_when_ready) and never removes an
+    already-existing active handle from the session.
+    """
+    from unittest.mock import patch
+
+    torrent_path = tmp_path / "meta_flags.torrent"
+    fs = lt.file_storage()
+    fs.add_file("Game/main.bin", 32768)
+    fs.add_file("Game/optional.bin", 16384)
+    ct = lt.create_torrent(fs, piece_size=16384)
+    for i in range(ct.num_pieces()):
+        ct.set_hash(i, b"12345678901234567890")
+    torrent_path.write_bytes(lt.bencode(ct.generate()))
+    mock_ti = lt.torrent_info(str(torrent_path))
+
+    mgr = TorrentSessionManager.get_instance()
+    magnet = f"magnet:?xt=urn:btih:{mock_ti.info_hash()}&dn=MetaFlagsTest"
+
+    captured_params = []
+    mock_status = MagicMock()
+    mock_status.has_metadata = True
+    mock_handle = MagicMock()
+    mock_handle.is_valid.return_value = True
+    mock_handle.info_hash.return_value = mock_ti.info_hash()
+    mock_handle.status.return_value = mock_status
+    mock_handle.torrent_file.return_value = mock_ti
+
+    # 1. No existing handle in session -> creates temp handle with metadata-only flags and cleans it up
+    def fake_add(params):
+        captured_params.append(params)
+        return mock_handle
+
+    invalid_handle = MagicMock()
+    invalid_handle.is_valid.return_value = False
+
+    with patch.object(mgr.session, "find_torrent", return_value=invalid_handle), \
+         patch.object(mgr, "add_torrent", side_effect=fake_add) as spy_add, \
+         patch.object(mgr, "remove_torrent") as spy_remove:
+        meta = await mgr.resolve_metadata(magnet, timeout=2.0)
+
+    assert meta.has_metadata is True
+    assert len(meta.files) == 2
+    assert spy_add.call_count == 1
+    assert spy_remove.call_count == 1
+    flags = int(captured_params[0].flags)
+    assert not (flags & int(lt.torrent_flags.paused))
+    assert not (flags & int(lt.torrent_flags.auto_managed))
+    assert bool(flags & int(lt.torrent_flags.upload_mode))
+    assert bool(flags & int(lt.torrent_flags.default_dont_download))
+    assert bool(flags & int(lt.torrent_flags.stop_when_ready))
+
+    # 2. Existing active handle in session -> reuses it read-only and NEVER removes it
+    with patch.object(mgr.session, "find_torrent", return_value=mock_handle), \
+         patch.object(mgr, "add_torrent") as spy_add2, \
+         patch.object(mgr, "remove_torrent") as spy_remove2:
+        meta2 = await mgr.resolve_metadata(magnet, timeout=2.0)
+
+    assert meta2.has_metadata is True
+    assert len(meta2.files) == 2
+    assert spy_add2.call_count == 0
+    assert spy_remove2.call_count == 0
+
+
+@pytest.mark.asyncio
+async def test_torrent_engine_pre_download_selected_files_enforcement(tmp_path: Path):
+    """
+    Verifies TorrentDownloadEngine enforces file_priorities / default_dont_download
+    BEFORE calling session_manager.add_torrent().
+    """
+    torrent_path = tmp_path / "selective.torrent"
+    fs = lt.file_storage()
+    fs.add_file("Bundle/keep.bin", 32768)
+    fs.add_file("Bundle/skip.bin", 16384)
+    ct = lt.create_torrent(fs, piece_size=16384)
+    for i in range(ct.num_pieces()):
+        ct.set_hash(i, b"12345678901234567890")
+    torrent_path.write_bytes(lt.bencode(ct.generate()))
+    mock_ti = lt.torrent_info(str(torrent_path))
+
+    def make_mock_mgr(recorded_params):
+        mock_status = MagicMock()
+        mock_status.has_metadata = False
+        mock_status.num_seeds = 0
+        mock_status.num_peers = 0
+        mock_status.download_rate = 0.0
+        mock_status.upload_rate = 0.0
+        mock_status.num_pieces = 0
+        mock_status.pieces = []
+        mock_status.is_finished = False
+        mock_status.total_wanted = 0
+        mock_status.total_wanted_done = 0
+        mock_status.total = 0
+        mock_status.total_done = 0
+
+        mock_handle = MagicMock()
+        mock_handle.is_valid.return_value = True
+        mock_handle.status.return_value = mock_status
+        mock_handle.info_hash.return_value = mock_ti.info_hash()
+        mock_handle.flags.return_value = 0
+
+        mock_mgr = MagicMock()
+        mock_mgr.interface_ips = ["127.0.0.1"]
+
+        def fake_add(p):
+            recorded_params.append(p)
+            return mock_handle
+
+        mock_mgr.add_torrent.side_effect = fake_add
+        return mock_mgr
+
+    # Case 1: Local .torrent file -> file_priorities set BEFORE add_torrent
+    params_torrent = []
+    task_file = DownloadTask(
+        url=str(torrent_path),
+        destination_dir=tmp_path / "out1",
+        task_type="TORRENT",
+        category=CATEGORY_TORRENTS,
+        selected_files=[0],
+        priority=4,
+    )
+    eng1 = TorrentDownloadEngine(task=task_file, session_manager=make_mock_mgr(params_torrent))
+    t1 = asyncio.create_task(eng1.start())
+    await asyncio.sleep(0.15)
+    await eng1.cancel()
+    await t1
+    assert len(params_torrent) == 1
+    assert list(params_torrent[0].file_priorities) == [4, 0]
+
+    # Case 2: Magnet URI -> default_dont_download flag set BEFORE add_torrent
+    params_magnet = []
+    task_magnet = DownloadTask(
+        url=f"magnet:?xt=urn:btih:{mock_ti.info_hash()}&dn=SelectiveMagnet",
+        destination_dir=tmp_path / "out2",
+        task_type="TORRENT",
+        category=CATEGORY_TORRENTS,
+        selected_files=[0],
+        priority=4,
+    )
+    eng2 = TorrentDownloadEngine(task=task_magnet, session_manager=make_mock_mgr(params_magnet))
+    t2 = asyncio.create_task(eng2.start())
+    await asyncio.sleep(0.15)
+    await eng2.cancel()
+    await t2
+    assert len(params_magnet) == 1
+    assert bool(int(params_magnet[0].flags) & int(lt.torrent_flags.default_dont_download))
+
+
+
+
+

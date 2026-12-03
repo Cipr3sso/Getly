@@ -142,6 +142,7 @@ public partial class TaskItemViewModel : ObservableObject
     {
         TaskId = dto.TaskId;
         Url = dto.Url;
+        CreatedAt = dto.CreatedAt;
         Filename = !string.IsNullOrEmpty(dto.Filename) ? dto.Filename : "Download";
         DestinationDir = dto.DestinationDir;
         Category = !string.IsNullOrEmpty(dto.Category) ? dto.Category : "Altro";
@@ -209,25 +210,50 @@ public partial class TaskItemViewModel : ObservableObject
         EtaFormatted = FormatEta(dto.SpeedBps, dto.DownloadedBytes, dto.TotalSize);
 
         // Status presentation
-        switch (dto.Status.ToUpperInvariant())
+        UpdateLocalizedStatus();
+        IsDeleted = string.Equals(dto.Status, "DELETED", StringComparison.OrdinalIgnoreCase);
+        OnPropertyChanged(nameof(IsNotDeleted));
+        OnPropertyChanged(nameof(CanPauseOrResume));
+        OnPropertyChanged(nameof(StatusTintBackground));
+        OnPropertyChanged(nameof(CategoryBackground));
+        OnPropertyChanged(nameof(SizeMbFormatted));
+        OnPropertyChanged(nameof(EffectiveSortSize));
+        OnPropertyChanged(nameof(StatusSortRank));
+        OnPropertyChanged(nameof(CreatedDateFormatted));
+        OnPropertyChanged(nameof(CreatedTimeFormatted));
+        OnPropertyChanged(nameof(CreatedDateTooltip));
+    }
+
+    public void RefreshLocalizedStrings()
+    {
+        UpdateLocalizedStatus();
+    }
+
+    private void UpdateLocalizedStatus()
+    {
+        bool en = Services.LocalizationService.Instance.IsEnglish;
+        switch ((Status ?? string.Empty).ToUpperInvariant())
         {
             case "DOWNLOADING":
-                StatusDisplay = IsTorrent ? $"Scaricamento (P2P)" : "In download";
+                StatusDisplay = IsTorrent
+                    ? (en ? "Downloading (P2P)" : "Scaricamento (P2P)")
+                    : (en ? "Downloading" : "In download");
                 StatusColor = "#3B82F6"; // Fluent Accent Blue
                 StatusIconGlyph = "\uE896"; // Download
                 break;
             case "PAUSED":
-                StatusDisplay = "In pausa";
+                StatusDisplay = en ? "Paused" : "In pausa";
                 StatusColor = "#F59E0B"; // Vibrant Amber
                 StatusIconGlyph = "\uE769"; // Pause
                 break;
             case "COMPLETED":
-                StatusDisplay = "Completato";
+                StatusDisplay = en ? "Completed" : "Completato";
                 StatusColor = "#10B981"; // Vibrant Emerald Green
                 StatusIconGlyph = "\uE73E"; // Checkmark
                 break;
             case "FAILED":
-                StatusDisplay = "Errore";
+            case "ERROR":
+                StatusDisplay = en ? "Error" : "Errore";
                 StatusColor = "#EF4444"; // Vibrant Red
                 StatusIconGlyph = "\uEB90"; // Error badge
                 break;
@@ -235,39 +261,98 @@ public partial class TaskItemViewModel : ObservableObject
             case "PENDING_CONFIRMATION":
             case "WAITING_CONFIRMATION":
             case "WAITINGCONFIRMATION":
-                StatusDisplay = "In attesa di conferma";
+                StatusDisplay = en ? "Waiting confirmation" : "In attesa di conferma";
                 StatusColor = "#F59E0B"; // Amber
                 StatusIconGlyph = "\uE897"; // Download or hourglass badge
                 break;
             case "CANCELLED":
-                StatusDisplay = "Annullato";
+                StatusDisplay = en ? "Cancelled" : "Annullato";
                 StatusColor = "#9CA3AF"; // Gray
                 StatusIconGlyph = "\uE711"; // Cancel
                 break;
             case "DELETED":
                 if (!string.IsNullOrWhiteSpace(ErrorMessage) && ErrorMessage.Contains("rimosso o spostato", StringComparison.OrdinalIgnoreCase))
                 {
-                    StatusDisplay = "File rimosso o spostato";
+                    StatusDisplay = en ? "File removed or moved" : "File rimosso o spostato";
                     StatusColor = "#EF4444"; // Vibrant Red
                 }
                 else
                 {
-                    StatusDisplay = "Eliminato";
+                    StatusDisplay = en ? "Deleted" : "Eliminato";
                     StatusColor = "#9CA3AF"; // Gray
                 }
                 StatusIconGlyph = "\uE74D"; // Trash
                 break;
             default:
-                StatusDisplay = "In attesa";
+                StatusDisplay = en ? "Waiting" : "In attesa";
                 StatusColor = "#60CDFF";
                 StatusIconGlyph = "\uE823"; // Hourglass / Sync
                 break;
         }
-        IsDeleted = string.Equals(dto.Status, "DELETED", StringComparison.OrdinalIgnoreCase);
-        OnPropertyChanged(nameof(IsNotDeleted));
-        OnPropertyChanged(nameof(CanPauseOrResume));
-        OnPropertyChanged(nameof(CategoryBackground));
-        OnPropertyChanged(nameof(SizeMbFormatted));
+    }
+
+    public double CreatedAt { get; private set; }
+
+    public long EffectiveSortSize => TotalSize > 0 ? TotalSize : DownloadedBytes;
+
+    public int StatusSortRank => (Status ?? string.Empty).ToUpperInvariant() switch
+    {
+        "DOWNLOADING" => 6,
+        "WAITING" or "PENDING" or "PENDING_CONFIRMATION" or "WAITING_CONFIRMATION" or "WAITINGCONFIRMATION" => 5,
+        "PAUSED" => 4,
+        "FAILED" or "ERROR" => 3,
+        "COMPLETED" => 2,
+        "CANCELLED" => 1,
+        "DELETED" => 0,
+        _ => 1
+    };
+
+    public string CreatedDateFormatted
+    {
+        get
+        {
+            if (CreatedAt <= 0) return "--";
+            try
+            {
+                return DateTimeOffset.FromUnixTimeSeconds((long)CreatedAt).ToLocalTime().ToString("dd/MM/yyyy");
+            }
+            catch
+            {
+                return "--";
+            }
+        }
+    }
+
+    public string CreatedTimeFormatted
+    {
+        get
+        {
+            if (CreatedAt <= 0) return string.Empty;
+            try
+            {
+                return DateTimeOffset.FromUnixTimeSeconds((long)CreatedAt).ToLocalTime().ToString("HH:mm");
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+    }
+
+    public string CreatedDateTooltip
+    {
+        get
+        {
+            if (CreatedAt <= 0) return string.Empty;
+            try
+            {
+                return DateTimeOffset.FromUnixTimeSeconds((long)CreatedAt).ToLocalTime().ToString("dd/MM/yyyy HH:mm:ss");
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
     }
 
     public string SizeMbFormatted
@@ -277,6 +362,22 @@ public partial class TaskItemViewModel : ObservableObject
             if (TotalSize <= 0) return "0 MB";
             double mb = TotalSize / (1024.0 * 1024.0);
             return $"{mb:0.#} MB";
+        }
+    }
+
+    public string StatusTintBackground
+    {
+        get
+        {
+            return (Status ?? string.Empty).ToUpperInvariant() switch
+            {
+                "DOWNLOADING" => "#243B82F6",
+                "COMPLETED" => "#2410B981",
+                "PAUSED" or "WAITING" or "PENDING_CONFIRMATION" or "WAITING_CONFIRMATION" or "WAITINGCONFIRMATION" => "#24F59E0B",
+                "FAILED" or "ERROR" => "#24EF4444",
+                "DELETED" when !string.IsNullOrWhiteSpace(ErrorMessage) && ErrorMessage.Contains("rimosso o spostato", StringComparison.OrdinalIgnoreCase) => "#24EF4444",
+                _ => "#1F64748B"
+            };
         }
     }
 
@@ -292,6 +393,8 @@ public partial class TaskItemViewModel : ObservableObject
                 "audio" or "musica" or "mp3" => "#8764B8",
                 "software" or "programmi" or "iso" or "exe" => "#008272",
                 "torrents" or "torrent" or "p2p" => "#A855F7",
+                "immagini_iso" or "immagini iso" => "#0369A1",
+                "immagini" or "foto" or "png" or "jpg" or "webp" => "#BE185D",
                 _ => "#475569"
             };
         }
@@ -366,6 +469,8 @@ public partial class BatchDownloadItem : ObservableObject
                 "audio" or "musica" or "mp3" => "#8764B8",
                 "software" or "programmi" or "iso" or "exe" => "#008272",
                 "torrents" or "torrent" or "p2p" => "#A855F7",
+                "immagini_iso" or "immagini iso" => "#0369A1",
+                "immagini" or "foto" or "png" or "jpg" or "webp" => "#BE185D",
                 _ => "#475569"
             };
         }
