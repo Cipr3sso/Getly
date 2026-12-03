@@ -773,11 +773,38 @@ public partial class MainViewModel : ObservableObject
             target.Status = "PAUSED";
             target.IsActive = false;
             target.IsPaused = true;
-            target.StatusDisplay = "In pausa";
+            target.StatusDisplay = L.IsEnglish ? "Paused" : "In pausa";
+            ApplyFilters();
         }
         catch (Exception ex)
         {
             StatusMessage = $"Errore pausa: {ex.Message}";
+        }
+    }
+
+    public async Task PauseTasksAsync(IEnumerable<TaskItemViewModel> tasksToPause)
+    {
+        int count = 0;
+        foreach (var target in tasksToPause.ToList())
+        {
+            try
+            {
+                await _ipcClient.PauseTaskAsync(target.TaskId);
+                target.Status = "PAUSED";
+                target.IsActive = false;
+                target.IsPaused = true;
+                target.StatusDisplay = L.IsEnglish ? "Paused" : "In pausa";
+                count++;
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = $"Errore pausa {target.Filename}: {ex.Message}";
+            }
+        }
+        ApplyFilters();
+        if (count > 0)
+        {
+            StatusMessage = count == 1 ? "Download messo in pausa." : $"Messi in pausa {count} download.";
         }
     }
 
@@ -789,15 +816,58 @@ public partial class MainViewModel : ObservableObject
         try
         {
             await _ipcClient.ResumeTaskAsync(target.TaskId);
-            target.Status = "DOWNLOADING";
-            target.IsActive = true;
+            target.Status = "PENDING";
+            target.IsActive = false;
             target.IsPaused = false;
-            target.StatusDisplay = "In download";
+            target.IsError = false;
+            target.ErrorMessage = null;
+            target.StatusDisplay = L.IsEnglish ? "Waiting" : "In attesa";
+            target.StatusColor = "#60CDFF";
+            target.StatusIconGlyph = "\uE823";
+            ApplyFilters();
             TaskNotificationTriggered?.Invoke(target);
         }
         catch (Exception ex)
         {
             StatusMessage = $"Errore avvio: {ex.Message}";
+        }
+    }
+
+    public async Task ResumeTasksAsync(IEnumerable<TaskItemViewModel> tasksToResume)
+    {
+        int count = 0;
+        TaskItemViewModel? firstResumed = null;
+        foreach (var target in tasksToResume.ToList())
+        {
+            try
+            {
+                await _ipcClient.ResumeTaskAsync(target.TaskId);
+                target.Status = "PENDING";
+                target.IsActive = false;
+                target.IsPaused = false;
+                target.IsError = false;
+                target.ErrorMessage = null;
+                target.StatusDisplay = L.IsEnglish ? "Waiting" : "In attesa";
+                target.StatusColor = "#60CDFF";
+                target.StatusIconGlyph = "\uE823";
+                firstResumed ??= target;
+                count++;
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = $"Errore ripresa {target.Filename}: {ex.Message}";
+            }
+        }
+        ApplyFilters();
+        if (count > 0)
+        {
+            StatusMessage = count == 1
+                ? $"Ripreso download '{firstResumed!.Filename}'."
+                : $"Ripresi {count} download in coda.";
+            if (firstResumed is not null)
+            {
+                TaskNotificationTriggered?.Invoke(firstResumed);
+            }
         }
     }
 

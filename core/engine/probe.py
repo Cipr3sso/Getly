@@ -16,6 +16,50 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+DYNAMIC_HOSTER_DOMAINS = (
+    "fuckingfast.co",
+    "datanodes.to",
+    "gofile.io",
+    "pixeldrain.com",
+    "mediafire.com",
+    "1fichier.com",
+    "qiwi.gg",
+    "krakenfiles.com",
+)
+
+
+def is_ephemeral_cdn_url(url: Optional[str]) -> bool:
+    """Returns True if URL points to a temporary/tokenized CDN download path (e.g. dl.fuckingfast.co/dl/...)."""
+    if not url or not isinstance(url, str):
+        return False
+    try:
+        parsed = urllib.parse.urlparse(url.strip().lower())
+        netloc = parsed.netloc
+        path = parsed.path
+        if netloc.startswith("dl.") and any(d in netloc for d in DYNAMIC_HOSTER_DOMAINS):
+            return True
+        if "/dl/" in path and any(d in netloc for d in DYNAMIC_HOSTER_DOMAINS):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def is_dynamic_hoster_url(url: Optional[str]) -> bool:
+    """
+    Returns True when URL is a permanent hoster page link (e.g. fuckingfast.co/<id>)
+    that resolves to a short-lived CDN download URL at runtime, excluding already-resolved /dl/ CDN links.
+    """
+    if not url or not isinstance(url, str):
+        return False
+    if is_ephemeral_cdn_url(url):
+        return False
+    try:
+        netloc = urllib.parse.urlparse(url.strip().lower()).netloc
+        return any(netloc == d or netloc.endswith(f".{d}") for d in DYNAMIC_HOSTER_DOMAINS)
+    except Exception:
+        return False
+
 
 def get_browser_headers(
     url: Optional[str] = None,
@@ -251,8 +295,12 @@ class ResourceProbe:
                 logger.debug("curl_cffi TLS impersonation probe error: %s", exc)
             return None
 
-        # Resolve known hosters (e.g. fuckingfast.co) to direct CDN download streams
-        if "fuckingfast.co" in urllib.parse.urlparse(url).netloc.lower():
+        # Resolve known hosters (e.g. fuckingfast.co/<id>, skipping already-resolved dl.fuckingfast.co/dl/ CDN links)
+        parsed_probe = urllib.parse.urlparse(url)
+        if (
+            parsed_probe.netloc.lower() in ("fuckingfast.co", "www.fuckingfast.co")
+            and not parsed_probe.path.lower().startswith("/dl/")
+        ):
             resolved_ff = await cls._resolve_fuckingfast_stream(session, url)
             if resolved_ff:
                 resolved_url = resolved_ff

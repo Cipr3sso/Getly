@@ -221,12 +221,12 @@
                                 </AppBarButton.Icon>
                             </AppBarButton>
                             <AppBarSeparator />
-                            <AppBarButton Label="{x:Bind ViewModel.L.CmdResume, Mode=OneWay}" AutomationProperties.AutomationId="BtnResume" Command="{x:Bind ViewModel.ResumeTaskCommand}" CommandParameter="{x:Bind ViewModel.SelectedTask, Mode=OneWay}">
+                            <AppBarButton Label="{x:Bind ViewModel.L.CmdResume, Mode=OneWay}" AutomationProperties.AutomationId="BtnResume" Click="OnToolbarResumeClick">
                                 <AppBarButton.Icon>
                                     <FontIcon Glyph="&#xE768;" Foreground="{ThemeResource SuccessAccentBrush}" />
                                 </AppBarButton.Icon>
                             </AppBarButton>
-                            <AppBarButton Label="{x:Bind ViewModel.L.CmdPause, Mode=OneWay}" AutomationProperties.AutomationId="BtnPause" Command="{x:Bind ViewModel.PauseTaskCommand}" CommandParameter="{x:Bind ViewModel.SelectedTask, Mode=OneWay}">
+                            <AppBarButton Label="{x:Bind ViewModel.L.CmdPause, Mode=OneWay}" AutomationProperties.AutomationId="BtnPause" Click="OnToolbarPauseClick">
                                 <AppBarButton.Icon>
                                     <FontIcon Glyph="&#xE769;" Foreground="{ThemeResource WarningAccentBrush}" />
                                 </AppBarButton.Icon>

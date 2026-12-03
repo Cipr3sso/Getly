@@ -10,8 +10,10 @@ Generates a lean, clean Windows distribution:
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
+import time
 import zipfile
 
 from core.system.icon_generator import ensure_app_icons
@@ -20,6 +22,28 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 DIST_DIR = PROJECT_ROOT / "dist"
 BUILD_DIR = PROJECT_ROOT / "build"
 GETLY_DIST_DIR = DIST_DIR / "Getly"
+
+
+def _safe_rmtree(path: Path) -> bool:
+    """Rimuove ricorsivamente una directory tollerando attributi read-only o lock transitori."""
+    if not path.exists():
+        return True
+
+    def _on_rm_error(func, p, exc) -> None:
+        try:
+            os.chmod(p, stat.S_IWRITE)
+        except OSError:
+            pass
+        func(p)
+
+    for attempt in range(5):
+        try:
+            shutil.rmtree(path, onexc=_on_rm_error)
+            return True
+        except OSError:
+            if attempt < 4:
+                time.sleep(0.4)
+    return not path.exists()
 
 ENGINE_EXCLUDES = [
     "tkinter",
@@ -76,7 +100,7 @@ def step_1_generate_icons() -> tuple[Path, Path]:
     return ico_path, png_path
 
 
-def step_2_build_engine(ico_path: Path) -> Path:
+def step_2_build_engine(ico_path: Path, workpath: Path | None = None) -> Path:
     print("\n" + "=" * 70)
     print("[2/4] COMPILAZIONE MOTORE HEADLESS LEGGERO (PyInstaller --onedir)")
     print("=" * 70)
@@ -89,7 +113,13 @@ def step_2_build_engine(ico_path: Path) -> Path:
         "--onedir",
         "--windowed",
         "--noconfirm",
-        "--clean",
+    ]
+    if workpath is not None:
+        workpath.mkdir(parents=True, exist_ok=True)
+        cmd.append(f"--workpath={workpath}")
+    else:
+        cmd.append("--clean")
+    cmd.extend([
         f"--icon={ico_path}",
         "--add-data=core;core",
         "--add-data=config;config",
@@ -100,7 +130,7 @@ def step_2_build_engine(ico_path: Path) -> Path:
         "--hidden-import=bs4",
         "--hidden-import=cryptography",
         "--hidden-import=core.engine.ffmpeg_manager",
-    ]
+    ])
     for mod in ENGINE_EXCLUDES:
         cmd.append(f"--exclude-module={mod}")
 
@@ -196,7 +226,7 @@ def step_3_build_frontend(ico_path: Path, png_path: Path) -> Path:
     return target_exe
 
 
-def step_4_build_installer(ico_path: Path, png_path: Path) -> Path:
+def step_4_build_installer(ico_path: Path, png_path: Path, workpath: Path | None = None) -> Path:
     print("\n" + "=" * 70)
     print("[4/4] GENERAZIONE INSTALLER PROPRIETARIO GETLY (Getly_Setup.exe)")
     print("=" * 70)
@@ -225,13 +255,19 @@ def step_4_build_installer(ico_path: Path, png_path: Path) -> Path:
         "--onefile",
         "--windowed",
         "--noconfirm",
-        "--clean",
+    ]
+    if workpath is not None:
+        workpath.mkdir(parents=True, exist_ok=True)
+        cmd_setup.append(f"--workpath={workpath}")
+    else:
+        cmd_setup.append("--clean")
+    cmd_setup.extend([
         f"--icon={ico_path}",
         f"--add-data={payload_zip};.",
         f"--add-data={ico_path};.",
         f"--add-data={png_path};.",
         "--uac-admin",
-    ]
+    ])
     for mod in SETUP_EXCLUDES:
         cmd_setup.append(f"--exclude-module={mod}")
 
@@ -262,12 +298,25 @@ def main() -> None:
     DIST_DIR.mkdir(parents=True, exist_ok=True)
     if GETLY_DIST_DIR.exists():
         print(f"Pulizia preventiva di {GETLY_DIST_DIR}...")
-        shutil.rmtree(GETLY_DIST_DIR)
+        if not _safe_rmtree(GETLY_DIST_DIR):
+            raise PermissionError(
+                f"Impossibile rimuovere {GETLY_DIST_DIR}: chiudere processi o cartelle aperte su {GETLY_DIST_DIR}."
+            )
+
+    engine_workpath: Path | None = None
+    setup_workpath: Path | None = None
+    stamp = int(time.time())
+    if not _safe_rmtree(BUILD_DIR / "GetlyEngine"):
+        engine_workpath = BUILD_DIR / f"work_engine_{stamp}"
+        print(f"Workdir GetlyEngine bloccata; uso {engine_workpath}...")
+    if not _safe_rmtree(BUILD_DIR / "Getly_Setup"):
+        setup_workpath = BUILD_DIR / f"work_setup_{stamp}"
+        print(f"Workdir Getly_Setup bloccata; uso {setup_workpath}...")
 
     ico_path, png_path = step_1_generate_icons()
-    engine_exe = step_2_build_engine(ico_path)
+    engine_exe = step_2_build_engine(ico_path, workpath=engine_workpath)
     frontend_exe = step_3_build_frontend(ico_path, png_path)
-    setup_path = step_4_build_installer(ico_path, png_path)
+    setup_path = step_4_build_installer(ico_path, png_path, workpath=setup_workpath)
 
     total_bytes = sum(f.stat().st_size for f in GETLY_DIST_DIR.rglob("*") if f.is_file())
     print("\n" + "=" * 70)
