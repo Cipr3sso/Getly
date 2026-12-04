@@ -53,6 +53,7 @@ public sealed partial class SystemTrayManager : IDisposable
     private const uint LR_LOADFROMFILE = 0x00000010;
 
     private const uint TRAY_ICON_ID = 4242;
+    private const uint MSGFLT_ALLOW = 1;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT
@@ -134,6 +135,10 @@ public sealed partial class SystemTrayManager : IDisposable
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool DestroyIcon(IntPtr hIcon);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ChangeWindowMessageFilterEx(IntPtr hWnd, uint msg, uint action, IntPtr pChangeFilterStruct);
+
     private IntPtr _hWnd;
     private AppWindow? _appWindow;
     private Window? _window;
@@ -144,6 +149,9 @@ public sealed partial class SystemTrayManager : IDisposable
     private bool _trayIconAdded;
     private uint _wmTaskbarCreated;
     private int _contextMenuOpen;
+    private DispatcherTimer? _retryTimer;
+    private int _retryAttempts;
+    private const int MaxRetryAttempts = 15;
 
     public bool IsExplicitExit { get; set; }
 
@@ -156,10 +164,25 @@ public sealed partial class SystemTrayManager : IDisposable
 
         _wmTaskbarCreated = RegisterWindowMessage("TaskbarCreated");
 
-        AddOrUpdateTrayIcon();
+        try
+        {
+            if (_hWnd != IntPtr.Zero)
+            {
+                ChangeWindowMessageFilterEx(_hWnd, WM_TRAYICON, MSGFLT_ALLOW, IntPtr.Zero);
+                if (_wmTaskbarCreated != 0)
+                {
+                    ChangeWindowMessageFilterEx(_hWnd, _wmTaskbarCreated, MSGFLT_ALLOW, IntPtr.Zero);
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        AddOrUpdateTrayIcon(forceAdd: true);
     }
 
-    public void AddOrUpdateTrayIcon()
+    public void AddOrUpdateTrayIcon(bool forceAdd = false)
     {
         if (_hWnd == IntPtr.Zero) return;
 
@@ -179,18 +202,85 @@ public sealed partial class SystemTrayManager : IDisposable
             szTip = "Getly Download Manager"
         };
 
-        if (!_trayIconAdded)
+        if (forceAdd || !_trayIconAdded)
         {
-            _trayIconAdded = Shell_NotifyIconW(NIM_ADD, ref nid);
+            bool added = Shell_NotifyIconW(NIM_ADD, ref nid);
+            if (!added)
+            {
+                added = Shell_NotifyIconW(NIM_MODIFY, ref nid);
+            }
+            _trayIconAdded = added;
         }
         else
         {
-            Shell_NotifyIconW(NIM_MODIFY, ref nid);
+            bool modified = Shell_NotifyIconW(NIM_MODIFY, ref nid);
+            if (!modified)
+            {
+                _trayIconAdded = Shell_NotifyIconW(NIM_ADD, ref nid);
+                AppLogger.Info("Tray", $"Tray icon re-added after NIM_MODIFY miss (success={_trayIconAdded}).");
+            }
+        }
+
+        if (_trayIconAdded)
+        {
+            StopRetryTimer();
+        }
+        else
+        {
+            AppLogger.Warn("Tray", $"Shell_NotifyIconW failed (win32={Marshal.GetLastWin32Error()}, forceAdd={forceAdd}).");
+            StartRetryTimer();
+        }
+    }
+
+    private void StartRetryTimer()
+    {
+        var dq = _window?.DispatcherQueue;
+        if (dq is null) return;
+
+        if (!dq.HasThreadAccess)
+        {
+            dq.TryEnqueue(StartRetryTimer);
+            return;
+        }
+
+        if (_retryTimer is null)
+        {
+            _retryTimer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromSeconds(2)
+            };
+            _retryTimer.Tick += (_, _) =>
+            {
+                if (_trayIconAdded || _hWnd == IntPtr.Zero || _retryAttempts >= MaxRetryAttempts)
+                {
+                    StopRetryTimer();
+                    return;
+                }
+
+                _retryAttempts++;
+                AddOrUpdateTrayIcon(forceAdd: true);
+            };
+        }
+
+        _retryAttempts = 0;
+        if (!_retryTimer.IsEnabled)
+        {
+            _retryTimer.Start();
+        }
+    }
+
+    private void StopRetryTimer()
+    {
+        _retryAttempts = 0;
+        if (_retryTimer is not null && _retryTimer.IsEnabled)
+        {
+            _retryTimer.Stop();
         }
     }
 
     public void RemoveTrayIcon()
     {
+        StopRetryTimer();
         if (_trayIconAdded && _hWnd != IntPtr.Zero)
         {
             var nid = new NOTIFYICONDATA
@@ -259,7 +349,9 @@ public sealed partial class SystemTrayManager : IDisposable
         }
         else if (_wmTaskbarCreated != 0 && msg == _wmTaskbarCreated)
         {
-            AddOrUpdateTrayIcon();
+            AppLogger.Info("Tray", "TaskbarCreated received; re-registering tray icon.");
+            _trayIconAdded = false;
+            AddOrUpdateTrayIcon(forceAdd: true);
             handled = false;
         }
 
@@ -270,6 +362,7 @@ public sealed partial class SystemTrayManager : IDisposable
     {
         _window?.DispatcherQueue.TryEnqueue(() =>
         {
+            AddOrUpdateTrayIcon();
             _appWindow?.Hide();
             if (_hWnd != IntPtr.Zero)
             {
@@ -282,6 +375,7 @@ public sealed partial class SystemTrayManager : IDisposable
     {
         _window?.DispatcherQueue.TryEnqueue(() =>
         {
+            AddOrUpdateTrayIcon();
             _appWindow?.Show();
             if (_hWnd != IntPtr.Zero)
             {
