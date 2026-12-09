@@ -26,7 +26,10 @@ public sealed partial class FloatingDownloadWindow : Window
     private int _uiUpdateScheduled;
     private bool _isClosed;
 
+    private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+    private const int DWMWA_BORDER_COLOR = 34;
+    private const int DWMWA_CAPTION_COLOR = 35;
     private const int DWMWCP_ROUND = 2;
 
     [DllImport("dwmapi.dll")]
@@ -44,51 +47,72 @@ public sealed partial class FloatingDownloadWindow : Window
         // 1. Remove from Windows taskbar and Alt+Tab switcher (Floating Overlay Widget)
         AppWindow.IsShownInSwitchers = false;
 
-        // 2. Configure OverlappedPresenter: Always on top, no standard borders, fixed size
+        // 2. Extends content into titlebar & enable dragging on header BEFORE configuring presenter
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(DragRegion);
+
+        // 3. Configure OverlappedPresenter: Always on top, native DWM border without caption strip
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
             presenter.IsAlwaysOnTop = true;
             presenter.IsResizable = false;
             presenter.IsMinimizable = false;
             presenter.IsMaximizable = false;
-            presenter.SetBorderAndTitleBar(false, false);
+            presenter.SetBorderAndTitleBar(true, false);
         }
 
-        // Enforce native Windows 11 DWM rounded corners so there is only a single crisp border
-        try
-        {
-            var hwnd = WindowNative.GetWindowHandle(this);
-            int pref = DWMWCP_ROUND;
-            _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int));
-        }
-        catch { }
+        // 4. Enforce native Windows 11 DWM rounded corners & dark/light border theme
+        RootGrid.RequestedTheme = ElementTheme.Dark;
+        ApplyDwmWindowStyle(ElementTheme.Dark);
+        RootGrid.ActualThemeChanged += (_, _) => ApplyDwmWindowStyle(RootGrid.ActualTheme);
 
-        // 3. Extends content into titlebar & enable dragging on header
-        ExtendsContentIntoTitleBar = true;
-        SetTitleBar(DragRegion);
-
-        // 4. Bind ListView ItemsSource
+        // 5. Bind ListView ItemsSource
         TasksListView.ItemsSource = ActiveTasks;
 
-        // 5. Position window at bottom-right above the taskbar
+        // 6. Position window at bottom-right above the taskbar
         PositionWindow();
-
-        // 6. Default dark theme
-        RootGrid.RequestedTheme = ElementTheme.Dark;
 
         // Cleanup on close
         Closed += OnWindowClosed;
     }
 
+    private void ApplyDwmWindowStyle(ElementTheme theme)
+    {
+        try
+        {
+            var hwnd = WindowNative.GetWindowHandle(this);
+            if (hwnd == IntPtr.Zero) return;
+
+            bool isDark = theme == ElementTheme.Dark
+                          || (theme == ElementTheme.Default && RootGrid.ActualTheme == ElementTheme.Dark);
+
+            int darkMode = isDark ? 1 : 0;
+            _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref darkMode, sizeof(int));
+
+            int cornerPref = DWMWCP_ROUND;
+            _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref cornerPref, sizeof(int));
+
+            // COLORREF is 0x00BBGGRR: #2D333D dark subtle border, #D4D4D4 light subtle border
+            int borderColor = isDark ? 0x003D332D : 0x00D4D4D4;
+            _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, ref borderColor, sizeof(int));
+
+            int captionColor = isDark ? 0x00202020 : 0x00F3F3F3;
+            _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, ref captionColor, sizeof(int));
+        }
+        catch { }
+    }
+
     public void SetTheme(ElementTheme theme)
     {
         RootGrid.RequestedTheme = theme;
+        ApplyDwmWindowStyle(theme);
     }
 
     public void RefreshTheme(ElementTheme targetTheme)
     {
         RootGrid.RequestedTheme = targetTheme == ElementTheme.Dark ? ElementTheme.Light : ElementTheme.Dark;
         RootGrid.RequestedTheme = targetTheme;
+        ApplyDwmWindowStyle(targetTheme);
     }
 
     private void PositionWindow()

@@ -347,6 +347,8 @@ class DownloadEngine:
                 # 5. Wait for all workers to finish their assigned queues
                 await asyncio.gather(*self._worker_tasks, return_exceptions=True)
                 if self.planner.is_all_completed:
+                    if self.storage and self.storage.is_open:
+                        await self.storage.flush()
                     if self.on_progress:
                         self.on_progress(self.info.total_size, self.info.total_size, 100.0)
                     logger.info("Download completed successfully: %s (%d bytes)", filepath, self.info.total_size)
@@ -569,12 +571,9 @@ class DownloadEngine:
 
                     if hasattr(self.storage, "flush"):
                         await self.storage.flush()
-                    if self.storage and getattr(self.storage, "total_size", 0) > offset and getattr(self.storage, "_file", None):
+                    if self.storage and getattr(self.storage, "total_size", 0) > offset and hasattr(self.storage, "truncate"):
                         try:
-                            if not self.storage._file.closed:
-                                self.storage._file.truncate(offset)
-                                self.storage._file.flush()
-                                self.storage.total_size = offset
+                            await self.storage.truncate(offset)
                         except OSError as exc:
                             logger.debug("Could not truncate trailing padding for %s: %s", filepath.name, exc)
 
@@ -681,12 +680,9 @@ class DownloadEngine:
 
                         if hasattr(self.storage, "flush"):
                             await self.storage.flush()
-                        if self.storage and getattr(self.storage, "total_size", 0) > offset and getattr(self.storage, "_file", None):
+                        if self.storage and getattr(self.storage, "total_size", 0) > offset and hasattr(self.storage, "truncate"):
                             try:
-                                if not self.storage._file.closed:
-                                    self.storage._file.truncate(offset)
-                                    self.storage._file.flush()
-                                    self.storage.total_size = offset
+                                await self.storage.truncate(offset)
                             except OSError as exc:
                                 logger.debug("Could not truncate trailing padding for %s: %s", filepath.name, exc)
 

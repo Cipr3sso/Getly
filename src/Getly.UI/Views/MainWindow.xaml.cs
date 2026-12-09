@@ -27,6 +27,7 @@ public sealed partial class MainWindow : Window
     public MainViewModel ViewModel { get; }
     private bool _initialized;
     private bool _isDialogOpen;
+    private bool _isVerifyingIntegrity;
     private FloatingDownloadWindow? _floatingWindow;
     private readonly SystemTrayManager _trayManager = new();
     private UiHangWatchdog? _hangWatchdog;
@@ -1721,10 +1722,30 @@ public sealed partial class MainWindow : Window
     private async void OnVerifyIntegrityClick(object sender, RoutedEventArgs e)
     {
         var task = GetTask(sender);
-        if (task == null || _isDialogOpen) return;
+        if (task == null) return;
 
-        var res = await ViewModel.VerifyTaskIntegrityAsync(task);
-        if (res == null) return;
+        if (_isVerifyingIntegrity)
+        {
+            ViewModel.StatusMessage = ViewModel.L.IsEnglish
+                ? "An integrity check is already running, please wait..."
+                : "Verifica integrità già in corso, attendi il completamento...";
+            return;
+        }
+
+        if (_isDialogOpen) return;
+
+        Models.IntegrityCheckResultDto? res;
+        _isVerifyingIntegrity = true;
+        try
+        {
+            res = await ViewModel.VerifyTaskIntegrityAsync(task);
+        }
+        finally
+        {
+            _isVerifyingIntegrity = false;
+        }
+
+        if (res == null || _isDialogOpen) return;
 
         _isDialogOpen = true;
         try
@@ -1792,6 +1813,10 @@ public sealed partial class MainWindow : Window
             {
                 ViewModel.RedownloadTaskCommand.Execute(task);
             }
+        }
+        catch (COMException ex)
+        {
+            AppLogger.Warn("Dialog", $"Integrity dialog skipped: {ex.Message}");
         }
         finally
         {

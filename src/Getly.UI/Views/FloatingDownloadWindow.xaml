@@ -8,11 +8,7 @@
     Title="Getly Mini"
     mc:Ignorable="d">
 
-    <Window.SystemBackdrop>
-        <MicaBackdrop Kind="Base" />
-    </Window.SystemBackdrop>
-
-    <Grid x:Name="RootGrid" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="14,10,14,10">
+    <Grid x:Name="RootGrid" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}" Padding="14,10,14,10">
         <Grid>
                 <Grid.RowDefinitions>
                     <!-- Header -->

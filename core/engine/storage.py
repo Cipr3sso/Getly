@@ -25,6 +25,18 @@ if sys.platform == "win32":
             ("hEvent", wintypes.HANDLE),
         ]
 
+    _kernel32_WriteFile = ctypes.windll.kernel32.WriteFile
+    _kernel32_WriteFile.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.POINTER(OVERLAPPED),
+    ]
+    _kernel32_WriteFile.restype = wintypes.BOOL
+else:
+    _kernel32_WriteFile = None
+
 
 @dataclass
 class WriteCommand:
@@ -62,6 +74,7 @@ class StorageEngine:
         self._close_lock: Optional[asyncio.Lock] = None
         self._is_open = False
         self._bytes_written = 0
+        self.write_error: Optional[Exception] = None
 
     @property
     def is_open(self) -> bool:
@@ -83,9 +96,10 @@ class StorageEngine:
         # Ensure parent directory exists
         self.filepath.parent.mkdir(parents=True, exist_ok=True)
 
-        # Open in read-write binary mode (create if not exists)
+        # Open in unbuffered read-write binary mode so Win32 handle I/O and Python file ops never conflict
         mode = "r+b" if self.filepath.exists() else "w+b"
-        self._file = open(self.filepath, mode)
+        self._file = open(self.filepath, mode, buffering=0)
+        self.write_error = None
 
         if sys.platform == "win32":
             try:
@@ -149,6 +163,8 @@ class StorageEngine:
                     except Exception as exc:
                         logger.error("Error in on_chunk_written callback: %s", exc)
             except Exception as exc:
+                if self.write_error is None:
+                    self.write_error = exc
                 logger.error("Error writing block at offset %d: %s", cmd.offset, exc)
             finally:
                 self._queue.task_done()
@@ -156,37 +172,57 @@ class StorageEngine:
     def _write_sync(self, offset: int, data: bytes) -> None:
         """
         Executes positional write without moving the global file pointer.
-        Uses Win32 WriteFile with OVERLAPPED on Windows, os.pwrite on POSIX,
-        with fallback to seek() + write().
+        Uses Win32 WriteFile with OVERLAPPED loop on Windows, os.pwrite on POSIX,
+        with seek() + write() fallback; raises OSError if all bytes cannot be written.
         """
-        if sys.platform == "win32" and self._win32_handle:
-            try:
+        if not data:
+            return
+
+        if sys.platform == "win32" and self._win32_handle and _kernel32_WriteFile is not None:
+            total_len = len(data)
+            written_total = 0
+            while written_total < total_len:
+                cur_offset = offset + written_total
                 ov = OVERLAPPED()
-                ov.Offset = offset & 0xFFFFFFFF
-                ov.OffsetHigh = (offset >> 32) & 0xFFFFFFFF
+                ov.Offset = cur_offset & 0xFFFFFFFF
+                ov.OffsetHigh = (cur_offset >> 32) & 0xFFFFFFFF
                 written = wintypes.DWORD(0)
-                res = ctypes.windll.kernel32.WriteFile(
+                chunk = data if written_total == 0 else data[written_total:]
+                res = _kernel32_WriteFile(
                     self._win32_handle,
-                    data,
-                    len(data),
+                    chunk,
+                    len(chunk),
                     ctypes.byref(written),
                     ctypes.byref(ov),
                 )
-                if res != 0 and written.value == len(data):
-                    return
-            except Exception as exc:
-                logger.debug("Win32 positional WriteFile error at %d: %s, falling back", offset, exc)
+                if res == 0:
+                    err_code = ctypes.windll.kernel32.GetLastError()
+                    raise OSError(err_code, f"Win32 WriteFile failed at offset {cur_offset} (err={err_code})")
+                if written.value == 0:
+                    raise OSError(f"Win32 WriteFile wrote 0 bytes at offset {cur_offset}")
+                written_total += written.value
+            return
 
         if hasattr(os, "pwrite"):
-            try:
-                os.pwrite(self._file.fileno(), data, offset)
-                return
-            except Exception:
-                pass
+            total_len = len(data)
+            written_total = 0
+            fd = self._file.fileno()
+            while written_total < total_len:
+                n = os.pwrite(fd, data[written_total:] if written_total else data, offset + written_total)
+                if n <= 0:
+                    raise OSError(f"os.pwrite wrote 0 bytes at offset {offset + written_total}")
+                written_total += n
+            return
 
-        # Fallback to seek and write
+        # Fallback to seek and full write
         self._file.seek(offset)
-        self._file.write(data)
+        mv = memoryview(data)
+        written_total = 0
+        while written_total < len(data):
+            n = self._file.write(mv[written_total:])
+            if n is None or n <= 0:
+                raise OSError(f"File write wrote 0 bytes at offset {offset + written_total}")
+            written_total += n
 
     async def write(self, offset: int, data: bytes, chunk_id: Optional[int] = None) -> None:
         """
@@ -207,14 +243,30 @@ class StorageEngine:
             except ValueError:
                 pass
 
+    def _truncate_sync(self, size: int) -> None:
+        if self._file and not self._file.closed:
+            self._file.truncate(size)
+            self._file.flush()
+            self.total_size = size
+
+    async def truncate(self, size: int) -> None:
+        """Flushes pending writes and truncates the underlying file cleanly to `size` bytes."""
+        await self.flush()
+        if self._file and not self._file.closed and self._loop:
+            await self._loop.run_in_executor(None, self._truncate_sync, size)
+
     async def flush(self) -> None:
-        """Waits for all queued write commands to be completed and flushes file buffers."""
+        """Waits for all queued write commands to be completed, flushes buffers, and raises write errors."""
         if not self._is_open:
+            if self.write_error is not None:
+                raise self.write_error
             return
         if self._queue:
             await self._queue.join()
         if self._file and not self._file.closed and self._loop:
             await self._loop.run_in_executor(None, self._flush_sync)
+        if self.write_error is not None:
+            raise self.write_error
 
     async def close(self) -> None:
         """Flushes pending writes, sends sentinel to consumer, and closes file."""

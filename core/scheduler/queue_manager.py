@@ -52,6 +52,7 @@ class QueueManager:
         self._active_engines: Dict[str, DownloadEngine] = {}
         self._enqueued_ids: set[str] = set()
         self._semaphore = asyncio.Semaphore(max_active_tasks)
+        self._integrity_lock = asyncio.Lock()
         self._manager_task: Optional[asyncio.Task] = None
         self._network_watchdog_task: Optional[asyncio.Task] = None
         self._is_running = False
@@ -780,6 +781,10 @@ class QueueManager:
         if not task:
             return False
 
+        if (task.url or "").strip().lower().startswith("file://"):
+            logger.debug("Skipping resume for local-indexed file:// task %s", task_id)
+            return False
+
         self._tasks[task_id] = task
 
         active_engine = self._active_engines.pop(task_id, None)
@@ -847,44 +852,45 @@ class QueueManager:
         return True
 
     async def verify_task_integrity(self, task_id: str) -> Dict[str, Any]:
-        """Verifies on-disk integrity for a task and returns structured diagnostic details."""
+        """Verifies on-disk integrity for a task (serialized to prevent concurrent disk overload)."""
         task = self.get_task(task_id)
         if not task:
             raise ValueError(f"Task '{task_id}' not found")
 
-        target_path = task.target_file
-        if target_path is None or not target_path.exists():
+        async with self._integrity_lock:
+            target_path = task.target_file
+            if target_path is None or not target_path.exists():
+                return {
+                    "ok": False,
+                    "status": "missing",
+                    "message": "File non trovato su disco",
+                    "actual_size": 0,
+                    "expected_size": task.total_size or 0,
+                    "sha256": None,
+                    "filename": task.filename or "",
+                }
+
+            res = await asyncio.to_thread(
+                verify_downloaded_file,
+                target_path,
+                task.total_size or 0,
+                None,
+                True,
+            )
+            if not res.ok and task.status == DownloadStatus.COMPLETED:
+                task.status = DownloadStatus.FAILED
+                task.error_message = f"Integrità file non valida: {res.message}"
+                self.state_store.update_task_status(task_id, DownloadStatus.FAILED, task.error_message)
+
             return {
-                "ok": False,
-                "status": "missing",
-                "message": "File non trovato su disco",
-                "actual_size": 0,
-                "expected_size": task.total_size or 0,
-                "sha256": None,
-                "filename": task.filename or "",
+                "ok": res.ok,
+                "status": res.status,
+                "message": res.message,
+                "actual_size": res.actual_size,
+                "expected_size": res.expected_size,
+                "sha256": res.sha256,
+                "filename": task.filename or target_path.name,
             }
-
-        res = await asyncio.to_thread(
-            verify_downloaded_file,
-            target_path,
-            task.total_size or 0,
-            None,
-            True,
-        )
-        if not res.ok and task.status == DownloadStatus.COMPLETED:
-            task.status = DownloadStatus.FAILED
-            task.error_message = f"Integrità file non valida: {res.message}"
-            self.state_store.update_task_status(task_id, DownloadStatus.FAILED, task.error_message)
-
-        return {
-            "ok": res.ok,
-            "status": res.status,
-            "message": res.message,
-            "actual_size": res.actual_size,
-            "expected_size": res.expected_size,
-            "sha256": res.sha256,
-            "filename": task.filename or target_path.name,
-        }
 
     async def cancel_task(self, task_id: str) -> bool:
         """Cancels an active or pending task."""

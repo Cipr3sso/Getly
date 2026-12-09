@@ -221,26 +221,26 @@ def _verify_7z(filepath: Path, actual_size: int) -> tuple[bool, str]:
 
 
 def _detect_sparse_zero_holes(filepath: Path, actual_size: int) -> bool:
-    """Samples 12 windows inside compressed archives >= 1 MB for preallocation zero holes."""
-    if actual_size < 1024 * 1024:
+    """Scans a 4 MB / adaptive dense grid of 16 KB windows for preallocation zero holes inside archives."""
+    if actual_size < 512 * 1024:
         return False
-    window_size = 8192
-    min_off = 8192
-    max_off = actual_size - 8192 - window_size
-    if max_off <= min_off:
+    window_size = 16384
+    step = min(4 * 1024 * 1024, max(65536, actual_size // 64))
+    pos = max(window_size, step)
+    limit = actual_size - window_size
+    if pos >= limit:
         return False
     zero_block = b"\x00" * window_size
     zero_hits = 0
-    step = (max_off - min_off) // 11
     with open(filepath, "rb") as f:
-        for i in range(12):
-            pos = min_off + i * step
+        while pos < limit:
             f.seek(pos)
             chunk = f.read(window_size)
             if len(chunk) == window_size and chunk == zero_block:
                 zero_hits += 1
                 if zero_hits >= 2:
                     return True
+            pos += step
     return False
 
 

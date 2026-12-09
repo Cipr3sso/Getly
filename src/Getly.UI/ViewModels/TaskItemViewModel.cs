@@ -80,11 +80,13 @@ public partial class TaskItemViewModel : ObservableObject
 
     public bool IsNotDeleted => !IsDeleted;
 
-    public bool CanPauseOrResume => !IsDeleted && !IsCompleted;
+    private bool HasRemoteSource => !string.IsNullOrWhiteSpace(Url) && !Url.StartsWith("file://", StringComparison.OrdinalIgnoreCase);
 
-    public bool CanDownloadNow => !IsDeleted && !IsCompleted;
+    public bool CanPauseOrResume => !IsDeleted && !IsCompleted && HasRemoteSource;
 
-    public bool CanRedownload => !IsDeleted && !string.IsNullOrWhiteSpace(Url) && !Url.StartsWith("file://", StringComparison.OrdinalIgnoreCase);
+    public bool CanDownloadNow => !IsDeleted && !IsCompleted && HasRemoteSource;
+
+    public bool CanRedownload => !IsDeleted && HasRemoteSource;
 
     partial void OnIsCompletedChanged(bool value)
     {
@@ -94,6 +96,8 @@ public partial class TaskItemViewModel : ObservableObject
 
     partial void OnUrlChanged(string value)
     {
+        OnPropertyChanged(nameof(CanPauseOrResume));
+        OnPropertyChanged(nameof(CanDownloadNow));
         OnPropertyChanged(nameof(CanRedownload));
     }
 

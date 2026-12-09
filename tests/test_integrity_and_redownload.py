@@ -461,3 +461,108 @@ async def test_queue_manager_integrity_gate_redownload_and_sparse_guard(tmp_path
     assert good_task.downloaded_bytes == 0
     assert good_task.status == DownloadStatus.PENDING
     assert good_task.task_id in qm._enqueued_ids
+
+
+def test_dense_zero_hole_detection_catches_localized_missing_chunk(tmp_path: Path):
+    # Construct a ~12 MB RAR5 archive with non-zero compressed data except an 8 MB zero hole at 2..10 MB
+    chunk_a = bytearray((i * 37) % 251 + 1 for i in range(2 * 1024 * 1024))
+    hole = b"\x00" * (8 * 1024 * 1024)
+    chunk_b = bytearray((i * 53) % 241 + 1 for i in range(2 * 1024 * 1024))
+    payload = bytes(chunk_a) + hole + bytes(chunk_b)
+
+    rar_path = tmp_path / "partial_hole.part4.rar"
+    rar_bytes = _build_valid_rar5(payload=payload)
+    rar_path.write_bytes(rar_bytes)
+
+    res = verify_downloaded_file(rar_path, expected_size=len(rar_bytes))
+    assert res.ok is False
+    assert "blocchi vuoti" in res.message.lower()
+
+
+@pytest.mark.asyncio
+async def test_storage_engine_unbuffered_write_error_and_truncate(tmp_path: Path):
+    target = tmp_path / "out.bin"
+    se = StorageEngine(target, total_size=1024, sparse=True)
+    await se.open()
+    await se.write(0, b"HELLO")
+    await se.write(512, b"WORLD")
+    await se.truncate(600)
+    await se.close()
+
+    content = target.read_bytes()
+    assert len(content) == 600
+    assert content[:5] == b"HELLO"
+    assert content[512:517] == b"WORLD"
+
+    # Write error must propagate on flush() instead of silently succeeding
+    err_target = tmp_path / "err.bin"
+    se_err = StorageEngine(err_target, total_size=128, sparse=True)
+    await se_err.open()
+
+    def _boom(_offset, _data):
+        raise OSError(28, "No space left on device")
+
+    se_err._write_sync = _boom
+    await se_err.write(0, b"fail-me")
+    with pytest.raises(OSError, match="No space left on device"):
+        await se_err.flush()
+    await se_err.close()
+
+
+@pytest.mark.asyncio
+async def test_queue_manager_serializes_integrity_and_blocks_local_file_resume(tmp_path: Path):
+    import time
+    from core.scheduler import queue_manager as qm_mod
+
+    db_file = tmp_path / "serial.db"
+    dl_dir = tmp_path / "dl"
+    dl_dir.mkdir()
+    store = StateStore(db_file)
+    adapter = NetworkAdapter(name="eth0", ip="127.0.0.1", is_up=True)
+    pool = SimpleNamespace(
+        is_initialized=True,
+        active_adapters=[adapter],
+        all_adapters=[adapter],
+        initialize=lambda: asyncio.sleep(0),
+        close=lambda: asyncio.sleep(0),
+    )
+    qm = QueueManager(session_pool=pool, state_store=store, default_download_dir=dl_dir)
+
+    local_task = DownloadTask(
+        url="file://imported.rar",
+        destination_dir=dl_dir,
+        filename="imported.rar",
+        status=DownloadStatus.FAILED,
+    )
+    (dl_dir / "imported.rar").write_bytes(_build_valid_rar5())
+    store.save_task(local_task)
+    qm._tasks[local_task.task_id] = local_task
+
+    assert await qm.resume_task(local_task.task_id) is False
+    assert local_task.status == DownloadStatus.FAILED
+
+    active = 0
+    max_active = 0
+    orig_verify = qm_mod.verify_downloaded_file
+
+    def slow_verify(path, expected_size=0, expected_md5=None, compute_sha256=False):
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        try:
+            time.sleep(0.05)
+            return orig_verify(path, expected_size, expected_md5, compute_sha256)
+        finally:
+            active -= 1
+
+    qm_mod.verify_downloaded_file = slow_verify
+    try:
+        r1, r2, r3 = await asyncio.gather(
+            qm.verify_task_integrity(local_task.task_id),
+            qm.verify_task_integrity(local_task.task_id),
+            qm.verify_task_integrity(local_task.task_id),
+        )
+        assert r1["ok"] is True and r2["ok"] is True and r3["ok"] is True
+        assert max_active == 1
+    finally:
+        qm_mod.verify_downloaded_file = orig_verify
