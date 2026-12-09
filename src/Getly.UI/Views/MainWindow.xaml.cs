@@ -1807,37 +1807,109 @@ public sealed partial class MainWindow : Window
         itemStyle.Setters.Add(new Setter(FrameworkElement.MinHeightProperty, 0.0));
         listView.ItemContainerStyle = itemStyle;
         ScrollViewer.SetHorizontalScrollBarVisibility(listView, ScrollBarVisibility.Disabled);
+        ScrollViewer.SetVerticalScrollBarVisibility(listView, ScrollBarVisibility.Auto);
     }
 
-    private (double Width, double Height) ConfigureWideDialog(
+    private static T? FindVisualDescendant<T>(DependencyObject root, string? name = null) where T : FrameworkElement
+    {
+        int count = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
+        {
+            var child = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(root, i);
+            if (child is T match && (name is null || string.Equals(match.Name, name, StringComparison.Ordinal)))
+            {
+                return match;
+            }
+            var recursive = FindVisualDescendant<T>(child, name);
+            if (recursive is not null)
+            {
+                return recursive;
+            }
+        }
+        return null;
+    }
+
+    private Action ConfigureDynamicDialog(
         ContentDialog dialog,
         FrameworkElement contentRoot,
-        double minWidth = 640,
-        double maxWidth = 880,
-        double minHeight = 560,
-        double maxHeight = 820)
+        Func<bool> isExpandedProvider,
+        double maxWidth = 960,
+        double maxHeight = 860)
     {
         var rootElem = this.Content as FrameworkElement;
-        double hostWidth = rootElem?.ActualWidth > 0 ? rootElem.ActualWidth : 1100;
-        double hostHeight = rootElem?.ActualHeight > 0 ? rootElem.ActualHeight : 760;
 
-        double dialogWidth = Math.Clamp(hostWidth - 80, minWidth, maxWidth);
-        double dialogHeight = Math.Clamp(hostHeight - 64, minHeight, maxHeight);
-
-        dialog.Resources["ContentDialogMaxWidth"] = dialogWidth;
-        dialog.Resources["ContentDialogMaxHeight"] = dialogHeight;
-
-        double contentPadding = 48;
-        if (dialog.Content is ScrollViewer sv)
+        void ApplySizing()
         {
-            sv.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
-            sv.Padding = new Thickness(0, 0, 8, 0);
-            sv.MaxHeight = Math.Max(320, dialogHeight - 160);
-            contentPadding = 60;
+            double hostWidth = rootElem?.ActualWidth > 0 ? rootElem.ActualWidth : 1100;
+            double hostHeight = rootElem?.ActualHeight > 0 ? rootElem.ActualHeight : 680;
+
+            double availHostW = Math.Max(360, hostWidth - 32);
+            double availHostH = Math.Max(280, hostHeight - 24);
+            double targetWidth = Math.Min(availHostW, Math.Clamp(hostWidth - 48, Math.Min(460, availHostW), maxWidth));
+            double targetHeight = Math.Min(availHostH, Math.Clamp(hostHeight - 36, Math.Min(360, availHostH), maxHeight));
+
+            dialog.Resources["ContentDialogMaxWidth"] = targetWidth;
+            dialog.Resources["ContentDialogMaxHeight"] = targetHeight;
+
+            var bgBorder = FindVisualDescendant<Border>(dialog, "BackgroundElement");
+            double chromeHeight = 176;
+            if (bgBorder is not null)
+            {
+                bgBorder.MaxWidth = targetWidth;
+                bgBorder.MaxHeight = targetHeight;
+
+                var cmdSpace = FindVisualDescendant<FrameworkElement>(bgBorder, "CommandSpace");
+                var titleElem = FindVisualDescendant<FrameworkElement>(bgBorder, "Title");
+                if (cmdSpace is { ActualHeight: > 0 })
+                {
+                    double titleH = titleElem is { ActualHeight: > 0 } ? titleElem.ActualHeight + 12 : 40;
+                    chromeHeight = titleH + cmdSpace.ActualHeight + 56;
+                }
+            }
+
+            double availableWidth = Math.Max(320, targetWidth - 52);
+            double availableHeight = Math.Max(200, targetHeight - chromeHeight);
+
+            contentRoot.Width = availableWidth;
+            contentRoot.MaxHeight = availableHeight;
+            contentRoot.Height = isExpandedProvider() ? availableHeight : double.NaN;
+
+            if (bgBorder is not null)
+            {
+                var contentSv = FindVisualDescendant<ScrollViewer>(bgBorder, "ContentScrollViewer");
+                if (contentSv is not null)
+                {
+                    contentSv.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+                    contentSv.VerticalScrollBarVisibility = availableHeight < 280
+                        ? ScrollBarVisibility.Auto
+                        : ScrollBarVisibility.Disabled;
+                }
+            }
         }
 
-        contentRoot.Width = Math.Max(460, dialogWidth - contentPadding);
-        return (dialogWidth, dialogHeight);
+        void OnHostSizeChanged(object sender, SizeChangedEventArgs e) => ApplySizing();
+
+        if (rootElem is not null)
+        {
+            rootElem.SizeChanged += OnHostSizeChanged;
+        }
+
+        dialog.Opened += (_, _) =>
+        {
+            ApplySizing();
+            DispatcherQueue.TryEnqueue(ApplySizing);
+        };
+
+        dialog.Closed += (_, _) =>
+        {
+            if (rootElem is not null)
+            {
+                rootElem.SizeChanged -= OnHostSizeChanged;
+            }
+        };
+
+        ApplySizing();
+        return ApplySizing;
     }
 
     private async void OnAddDownloadClick(object sender, RoutedEventArgs e)
@@ -2119,19 +2191,27 @@ public sealed partial class MainWindow : Window
                 Children = { btnAll, btnNone, btnInvert, btnNoOptional }
             };
 
+            var quickButtonsScroll = new ScrollViewer
+            {
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Content = quickButtonsRow
+            };
+
             var filterSection = new StackPanel
             {
                 Spacing = 6,
                 Visibility = Visibility.Collapsed,
-                Children = { filterBox, quickButtonsRow }
+                Children = { filterBox, quickButtonsScroll }
             };
 
             var filesListView = new ListView
             {
                 ItemsSource = displayedItems,
                 SelectionMode = ListViewSelectionMode.None,
-                Height = 240,
+                MinHeight = 110,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Stretch,
                 BorderThickness = new Thickness(1),
                 BorderBrush = GetThemeBorderBrush(),
                 CornerRadius = new CornerRadius(6),
@@ -2201,18 +2281,28 @@ public sealed partial class MainWindow : Window
                 }
             };
 
-            var contentPanel = new StackPanel
+            var topSection = new StackPanel
             {
-                Spacing = 10,
-                Children =
+                Spacing = 8,
+                Children = { headerCard, loadingCard, filterSection }
+            };
+
+            var contentPanel = new Grid
+            {
+                RowSpacing = 8,
+                RowDefinitions =
                 {
-                    headerCard,
-                    loadingCard,
-                    filterSection,
-                    filesListView,
-                    destPanel
+                    new RowDefinition { Height = GridLength.Auto },
+                    new RowDefinition { Height = new GridLength(1, GridUnitType.Star) },
+                    new RowDefinition { Height = GridLength.Auto }
                 }
             };
+            Grid.SetRow(topSection, 0);
+            Grid.SetRow(filesListView, 1);
+            Grid.SetRow(destPanel, 2);
+            contentPanel.Children.Add(topSection);
+            contentPanel.Children.Add(filesListView);
+            contentPanel.Children.Add(destPanel);
 
             var dialog = new ContentDialog
             {
@@ -2223,14 +2313,10 @@ public sealed partial class MainWindow : Window
                 DefaultButton = ContentDialogButton.Primary,
                 IsPrimaryButtonEnabled = false,
                 IsSecondaryButtonEnabled = false,
-                Content = new ScrollViewer
-                {
-                    MaxHeight = 520,
-                    Padding = new Thickness(0, 0, 12, 0),
-                    Content = contentPanel
-                }
+                Content = contentPanel
             };
-            ConfigureWideDialog(dialog, contentPanel, minWidth: 620, maxWidth: 840);
+            Action? refreshDialogLayout = null;
+            refreshDialogLayout = ConfigureDynamicDialog(dialog, contentPanel, () => filesListView.Visibility == Visibility.Visible, maxWidth: 920, maxHeight: 840);
             PrepareDialog(dialog);
 
             void UpdateSelectionSummary()
@@ -2311,10 +2397,13 @@ public sealed partial class MainWindow : Window
                 skipPreview = false;
                 loadingCard.Visibility = Visibility.Visible;
                 loadingBar.Visibility = Visibility.Visible;
+                filterSection.Visibility = Visibility.Collapsed;
+                filesListView.Visibility = Visibility.Collapsed;
                 retryButton.Visibility = Visibility.Collapsed;
                 loadingStatusBlock.Text = "Recupero metadati ed elenco file dalla rete P2P (nessun dato viene ancora scaricato)...";
                 dialog.IsPrimaryButtonEnabled = false;
                 dialog.IsSecondaryButtonEnabled = false;
+                refreshDialogLayout?.Invoke();
 
                 try
                 {
@@ -2353,6 +2442,7 @@ public sealed partial class MainWindow : Window
                         filterSection.Visibility = Visibility.Visible;
                         filesListView.Visibility = Visibility.Visible;
                         UpdateSelectionSummary();
+                        refreshDialogLayout?.Invoke();
                     }
                     else
                     {
@@ -2459,9 +2549,10 @@ public sealed partial class MainWindow : Window
                 PlaceholderText = "Incolla qui una lista di URL o del testo contenente link (HTTP, HTTPS, Magnet)...",
                 AcceptsReturn = true,
                 TextWrapping = TextWrapping.Wrap,
-                Height = 110,
+                Height = 96,
                 HorizontalAlignment = HorizontalAlignment.Stretch
             };
+            ScrollViewer.SetVerticalScrollBarVisibility(inputTextBox, ScrollBarVisibility.Auto);
 
             var analyzeButton = new Button
             {
@@ -2492,8 +2583,9 @@ public sealed partial class MainWindow : Window
             {
                 ItemsSource = batchItems,
                 SelectionMode = ListViewSelectionMode.None,
-                Height = 240,
+                MinHeight = 110,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Stretch,
                 BorderThickness = new Thickness(1),
                 BorderBrush = GetThemeBorderBrush(),
                 CornerRadius = new CornerRadius(6),
@@ -2506,6 +2598,8 @@ public sealed partial class MainWindow : Window
             {
                 itemsListView.ItemTemplate = dt;
             }
+
+            Action? refreshDialogLayout = null;
 
             analyzeButton.Click += (s, args) =>
             {
@@ -2544,6 +2638,7 @@ public sealed partial class MainWindow : Window
                     itemsListView.Visibility = Visibility.Collapsed;
                     selectAllCheckBox.Visibility = Visibility.Collapsed;
                 }
+                refreshDialogLayout?.Invoke();
             };
 
             selectAllCheckBox.Click += (s, args) =>
@@ -2568,9 +2663,9 @@ public sealed partial class MainWindow : Window
                 Children = { selectAllCheckBox }
             };
 
-            var dialogContent = new StackPanel
+            var topSection = new StackPanel
             {
-                Spacing = 10,
+                Spacing = 8,
                 Children =
                 {
                     new TextBlock
@@ -2582,10 +2677,23 @@ public sealed partial class MainWindow : Window
                     },
                     inputTextBox,
                     analyzeRow,
-                    listHeader,
-                    itemsListView
+                    listHeader
                 }
             };
+
+            var dialogContent = new Grid
+            {
+                RowSpacing = 8,
+                RowDefinitions =
+                {
+                    new RowDefinition { Height = GridLength.Auto },
+                    new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }
+                }
+            };
+            Grid.SetRow(topSection, 0);
+            Grid.SetRow(itemsListView, 1);
+            dialogContent.Children.Add(topSection);
+            dialogContent.Children.Add(itemsListView);
 
             var dialog = new ContentDialog
             {
@@ -2597,7 +2705,7 @@ public sealed partial class MainWindow : Window
                 Content = dialogContent
             };
 
-            ConfigureWideDialog(dialog, dialogContent, minWidth: 620, maxWidth: 840);
+            refreshDialogLayout = ConfigureDynamicDialog(dialog, dialogContent, () => itemsListView.Visibility == Visibility.Visible, maxWidth: 920, maxHeight: 840);
             PrepareDialog(dialog);
 
             var result = await dialog.ShowAsync();
@@ -2684,7 +2792,7 @@ public sealed partial class MainWindow : Window
             {
                 Content = "Avvia Scansione",
                 Style = Application.Current.Resources["AccentButtonStyle"] as Style,
-                HorizontalAlignment = HorizontalAlignment.Right
+                VerticalAlignment = VerticalAlignment.Center
             };
 
             var progressBar = new ProgressBar
@@ -2692,7 +2800,7 @@ public sealed partial class MainWindow : Window
                 IsIndeterminate = true,
                 Visibility = Visibility.Collapsed,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
-                Margin = new Thickness(0, 4, 0, 4)
+                Margin = new Thickness(0, 2, 0, 2)
             };
 
             var statusTextBlock = new TextBlock
@@ -2710,15 +2818,13 @@ public sealed partial class MainWindow : Window
                 FontSize = 11,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                 Foreground = GetThemePrimaryBrush(),
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 4, 0, 0)
+                VerticalAlignment = VerticalAlignment.Center
             };
 
             var searchBox = new TextBox
             {
                 PlaceholderText = "Filtra per nome file o URL (es. part41, optional, .rar)...",
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                Visibility = Visibility.Collapsed
+                HorizontalAlignment = HorizontalAlignment.Stretch
             };
 
             void UpdateCounts()
@@ -2783,8 +2889,7 @@ public sealed partial class MainWindow : Window
             var filterPanel = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
-                Spacing = 6,
-                Visibility = Visibility.Collapsed
+                Spacing = 6
             };
             filterPanel.Children.Add(btnAll);
             filterPanel.Children.Add(btnArchives);
@@ -2794,12 +2899,41 @@ public sealed partial class MainWindow : Window
             filterPanel.Children.Add(btnInvert);
             filterPanel.Children.Add(btnNone);
 
+            var filterScroll = new ScrollViewer
+            {
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Content = filterPanel
+            };
+
+            var searchRow = new Grid
+            {
+                ColumnSpacing = 10,
+                ColumnDefinitions =
+                {
+                    new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                    new ColumnDefinition { Width = GridLength.Auto }
+                }
+            };
+            Grid.SetColumn(searchBox, 0);
+            Grid.SetColumn(countTextBlock, 1);
+            searchRow.Children.Add(searchBox);
+            searchRow.Children.Add(countTextBlock);
+
+            var resultsToolbar = new StackPanel
+            {
+                Spacing = 6,
+                Visibility = Visibility.Collapsed,
+                Children = { searchRow, filterScroll }
+            };
+
             var itemsListView = new ListView
             {
                 ItemsSource = displayedItems,
                 SelectionMode = ListViewSelectionMode.None,
-                Height = 280,
+                MinHeight = 110,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Stretch,
                 BorderThickness = new Thickness(1),
                 BorderBrush = GetThemeBorderBrush(),
                 CornerRadius = new CornerRadius(6),
@@ -2816,8 +2950,7 @@ public sealed partial class MainWindow : Window
             var destPathTextBox = new TextBox
             {
                 Text = ViewModel.DefaultDownloadDir,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                Margin = new Thickness(0, 0, 8, 0)
+                HorizontalAlignment = HorizontalAlignment.Stretch
             };
 
             var browseDestButton = new Button
@@ -2843,16 +2976,28 @@ public sealed partial class MainWindow : Window
                 catch { }
             };
 
+            var destLabel = new TextBlock
+            {
+                Text = "Salva in:",
+                FontSize = 11,
+                Foreground = GetThemeSecondaryBrush(),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
             var destRow = new Grid
             {
+                ColumnSpacing = 8,
                 ColumnDefinitions =
                 {
+                    new ColumnDefinition { Width = GridLength.Auto },
                     new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
                     new ColumnDefinition { Width = GridLength.Auto }
                 }
             };
-            Grid.SetColumn(destPathTextBox, 0);
-            Grid.SetColumn(browseDestButton, 1);
+            Grid.SetColumn(destLabel, 0);
+            Grid.SetColumn(destPathTextBox, 1);
+            Grid.SetColumn(browseDestButton, 2);
+            destRow.Children.Add(destLabel);
             destRow.Children.Add(destPathTextBox);
             destRow.Children.Add(browseDestButton);
 
@@ -2860,20 +3005,18 @@ public sealed partial class MainWindow : Window
             {
                 Content = "Organizza automaticamente in sottocartelle (Compressi, Documenti, Video, ecc.)",
                 IsChecked = true,
-                FontSize = 11
+                FontSize = 11,
+                MinHeight = 0
             };
 
             var destPanel = new StackPanel
             {
-                Spacing = 6,
+                Spacing = 4,
                 Visibility = Visibility.Collapsed,
-                Children =
-                {
-                    new TextBlock { Text = "Cartella di salvataggio:", FontSize = 11, Foreground = GetThemeSecondaryBrush() },
-                    destRow,
-                    organizeByCatBox
-                }
+                Children = { destRow, organizeByCatBox }
             };
+
+            Action? refreshDialogLayout = null;
 
             scanButton.Click += async (s, a) =>
             {
@@ -2881,12 +3024,14 @@ public sealed partial class MainWindow : Window
                 if (string.IsNullOrWhiteSpace(rawUrl) || (!rawUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) && !rawUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase)))
                 {
                     statusTextBlock.Text = "Inserisci un URL valido (deve iniziare con http:// o https://).";
+                    statusTextBlock.Visibility = Visibility.Visible;
                     return;
                 }
 
                 scanButton.IsEnabled = false;
                 progressBar.Visibility = Visibility.Visible;
                 statusTextBlock.Text = "Scansione del sito in corso... Seguo i link e catturo le risorse...";
+                statusTextBlock.Visibility = Visibility.Visible;
                 searchBox.Text = string.Empty;
 
                 int depth = 1;
@@ -2924,20 +3069,18 @@ public sealed partial class MainWindow : Window
 
                     if (allGrabbedItems.Count > 0)
                     {
-                        statusTextBlock.Text = $"Scansione completata: trovati {allGrabbedItems.Count} file scaricabili.";
-                        searchBox.Visibility = Visibility.Visible;
+                        statusTextBlock.Visibility = Visibility.Collapsed;
+                        resultsToolbar.Visibility = Visibility.Visible;
                         itemsListView.Visibility = Visibility.Visible;
-                        filterPanel.Visibility = Visibility.Visible;
                         destPanel.Visibility = Visibility.Visible;
-                        countTextBlock.Visibility = Visibility.Visible;
                         RefreshDisplayedItems();
                     }
                     else
                     {
                         statusTextBlock.Text = "Nessun file scaricabile trovato nella pagina o nei link esplorati.";
-                        searchBox.Visibility = Visibility.Collapsed;
+                        statusTextBlock.Visibility = Visibility.Visible;
+                        resultsToolbar.Visibility = Visibility.Collapsed;
                         itemsListView.Visibility = Visibility.Collapsed;
-                        filterPanel.Visibility = Visibility.Collapsed;
                         destPanel.Visibility = Visibility.Collapsed;
                         UpdateCounts();
                     }
@@ -2945,67 +3088,84 @@ public sealed partial class MainWindow : Window
                 catch (Exception ex)
                 {
                     statusTextBlock.Text = $"Errore durante la scansione: {ex.Message}";
+                    statusTextBlock.Visibility = Visibility.Visible;
+                    resultsToolbar.Visibility = Visibility.Collapsed;
+                    itemsListView.Visibility = Visibility.Collapsed;
+                    destPanel.Visibility = Visibility.Collapsed;
                 }
                 finally
                 {
                     scanButton.IsEnabled = true;
                     progressBar.Visibility = Visibility.Collapsed;
+                    refreshDialogLayout?.Invoke();
                 }
             };
 
-            var depthColumn = new StackPanel
+            var urlRow = new Grid
             {
-                Spacing = 4,
-                Margin = new Thickness(0, 0, 10, 0),
-                Children =
-                {
-                    new TextBlock { Text = "Profondità di scansione:", FontSize = 11, Foreground = GetThemeSecondaryBrush() },
-                    depthCombo
-                }
-            };
-
-            var scanButtonColumn = new StackPanel
-            {
-                VerticalAlignment = VerticalAlignment.Bottom,
-                Children = { scanButton }
-            };
-
-            var scanOptionsRow = new Grid
-            {
+                ColumnSpacing = 8,
                 ColumnDefinitions =
                 {
                     new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
                     new ColumnDefinition { Width = GridLength.Auto }
                 }
             };
-            Grid.SetColumn(depthColumn, 0);
-            Grid.SetColumn(scanButtonColumn, 1);
-            scanOptionsRow.Children.Add(depthColumn);
-            scanOptionsRow.Children.Add(scanButtonColumn);
+            Grid.SetColumn(urlTextBox, 0);
+            Grid.SetColumn(scanButton, 1);
+            urlRow.Children.Add(urlTextBox);
+            urlRow.Children.Add(scanButton);
 
-            var dialogContent = new StackPanel
+            var depthLabel = new TextBlock
             {
-                Spacing = 10,
-                Children =
+                Text = "Profondità:",
+                FontSize = 11,
+                Foreground = GetThemeSecondaryBrush(),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            var depthRow = new Grid
+            {
+                ColumnSpacing = 8,
+                ColumnDefinitions =
                 {
-                    new TextBlock
-                    {
-                        Text = "Scansiona un sito web per estrarre tutti i file scaricabili e pacchetti divisi (es. FitGirl, forum, siti paste):",
-                        FontSize = 12,
-                        Foreground = GetThemeSecondaryBrush(),
-                        TextWrapping = TextWrapping.Wrap
-                    },
-                    urlTextBox,
-                    scanOptionsRow,
-                    progressBar,
-                    statusTextBlock,
-                    searchBox,
-                    filterPanel,
-                    countTextBlock,
-                    itemsListView,
-                    destPanel
+                    new ColumnDefinition { Width = GridLength.Auto },
+                    new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }
                 }
             };
+            Grid.SetColumn(depthLabel, 0);
+            Grid.SetColumn(depthCombo, 1);
+            depthRow.Children.Add(depthLabel);
+            depthRow.Children.Add(depthCombo);
+
+            var topSection = new StackPanel
+            {
+                Spacing = 6,
+                Children =
+                {
+                    urlRow,
+                    depthRow,
+                    progressBar,
+                    statusTextBlock,
+                    resultsToolbar
+                }
+            };
+
+            var dialogContent = new Grid
+            {
+                RowSpacing = 8,
+                RowDefinitions =
+                {
+                    new RowDefinition { Height = GridLength.Auto },
+                    new RowDefinition { Height = new GridLength(1, GridUnitType.Star) },
+                    new RowDefinition { Height = GridLength.Auto }
+                }
+            };
+            Grid.SetRow(topSection, 0);
+            Grid.SetRow(itemsListView, 1);
+            Grid.SetRow(destPanel, 2);
+            dialogContent.Children.Add(topSection);
+            dialogContent.Children.Add(itemsListView);
+            dialogContent.Children.Add(destPanel);
 
             var dialog = new ContentDialog
             {
@@ -3017,7 +3177,7 @@ public sealed partial class MainWindow : Window
                 Content = dialogContent
             };
 
-            ConfigureWideDialog(dialog, dialogContent);
+            refreshDialogLayout = ConfigureDynamicDialog(dialog, dialogContent, () => itemsListView.Visibility == Visibility.Visible, maxWidth: 960, maxHeight: 860);
             PrepareDialog(dialog);
 
             var dialogResult = await dialog.ShowAsync();
