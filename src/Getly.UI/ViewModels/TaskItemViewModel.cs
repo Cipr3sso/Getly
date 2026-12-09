@@ -494,6 +494,17 @@ public partial class BatchDownloadItem : ObservableObject
         {
             if (Uri.TryCreate(url, UriKind.Absolute, out var uri))
             {
+                if (!string.IsNullOrWhiteSpace(uri.Fragment))
+                {
+                    string frag = uri.Fragment.TrimStart('#').Split('&')[0];
+                    frag = Uri.UnescapeDataString(frag);
+                    string fragName = System.IO.Path.GetFileName(frag.Replace('\\', '/'));
+                    if (!string.IsNullOrWhiteSpace(fragName) && fragName.Contains('.'))
+                    {
+                        return fragName;
+                    }
+                }
+
                 string name = System.IO.Path.GetFileName(uri.LocalPath);
                 if (!string.IsNullOrWhiteSpace(name))
                 {
