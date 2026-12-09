@@ -9,6 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Getly.UI.Services;
 using Microsoft.Win32;
+using Velopack;
 
 namespace Getly.UI;
 
@@ -54,6 +55,14 @@ public static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        VelopackApp.Build()
+            .OnBeforeUninstallFastCallback(_ =>
+            {
+                StopProcessesInDir(AppContext.BaseDirectory);
+                RemoveAutostartEntries();
+            })
+            .Run();
+
         if (args.Any(a => string.Equals(a, "--uninstall", StringComparison.OrdinalIgnoreCase)))
         {
             HandleUninstall();

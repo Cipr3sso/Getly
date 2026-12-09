@@ -1,12 +1,14 @@
 """
 Build and Packaging System for Getly.
 Generates a lean, clean Windows distribution:
-1. HD Brand Icons (assets/app_icon.ico, assets/app_icon.png, extensions/chrome/icons/)
+1. HD Brand Icons & Splash (assets/app_icon.ico, assets/app_icon.png, assets/splash.png, extensions/chrome/icons/)
 2. Compiled Python Headless Engine (dist/Getly/GetlyEngine/GetlyEngine.exe) without bundled 217 MB FFmpeg
 3. Compiled WinUI 3 Desktop Application (dist/Getly/Getly.exe) stripped of PDBs and keeping only IT & EN locales
-4. Proprietary Branded Getly Windows Setup Wizard (dist/Getly_Setup.exe) with IT/EN language selector
+4. Velopack Auto-Update Release Package (dist/Releases/Getly-win-Setup.exe, .nupkg, releases.win.json)
+   or legacy setup (--legacy-installer -> dist/Getly_Setup.exe)
 """
 
+import argparse
 import os
 from pathlib import Path
 import shutil
@@ -22,6 +24,17 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 DIST_DIR = PROJECT_ROOT / "dist"
 BUILD_DIR = PROJECT_ROOT / "build"
 GETLY_DIST_DIR = DIST_DIR / "Getly"
+RELEASES_DIR = DIST_DIR / "Releases"
+GITHUB_REPO_URL = "https://github.com/Cipr3sso/Getly"
+
+
+def read_project_version(default: str = "1.1.0") -> str:
+    version_file = PROJECT_ROOT / "VERSION"
+    if version_file.is_file():
+        val = version_file.read_text(encoding="utf-8").strip()
+        if val:
+            return val
+    return default
 
 
 def _safe_rmtree(path: Path) -> bool:
@@ -88,16 +101,18 @@ ALLOWED_ROOT_SUBDIRS = {
 }
 
 
-def step_1_generate_icons() -> tuple[Path, Path]:
+def step_1_generate_icons() -> tuple[Path, Path, Path]:
     print("=" * 70)
-    print("[1/4] GENERAZIONE ICONE ALTA DEFINIZIONE GETLY")
+    print("[1/4] GENERAZIONE ICONE ALTA DEFINIZIONE & SPLASH GETLY")
     print("=" * 70)
     icons = ensure_app_icons(project_root=PROJECT_ROOT, force=True)
     ico_path = Path(icons["ico"])
     png_path = Path(icons["png"])
+    splash_path = Path(icons["splash"])
     print(f"  -> Icona ICO generata: {ico_path} ({os.path.getsize(ico_path)} bytes)")
     print(f"  -> Icona PNG generata: {png_path} ({os.path.getsize(png_path)} bytes)")
-    return ico_path, png_path
+    print(f"  -> Splash PNG generata: {splash_path} ({os.path.getsize(splash_path)} bytes)")
+    return ico_path, png_path, splash_path
 
 
 def step_2_build_engine(ico_path: Path, workpath: Path | None = None) -> Path:
@@ -152,9 +167,9 @@ def step_2_build_engine(ico_path: Path, workpath: Path | None = None) -> Path:
     return target_exe
 
 
-def step_3_build_frontend(ico_path: Path, png_path: Path) -> Path:
+def step_3_build_frontend(ico_path: Path, png_path: Path, version: str) -> Path:
     print("\n" + "=" * 70)
-    print("[3/4] COMPILAZIONE FRONTEND WINUI 3 (.NET 8 Release x64 IT+EN)")
+    print(f"[3/4] COMPILAZIONE FRONTEND WINUI 3 v{version} (.NET 8 Release x64 IT+EN)")
     print("=" * 70)
 
     dotnet_exe = shutil.which("dotnet") or r"C:\Users\carlo\.dotnet\dotnet.exe"
@@ -175,12 +190,18 @@ def step_3_build_frontend(ico_path: Path, png_path: Path) -> Path:
         "-p:AssemblyName=Getly",
         "-p:DebugType=None",
         "-p:DebugSymbols=false",
+        f"-p:Version={version}",
         "-o",
         str(GETLY_DIST_DIR),
     ]
 
     print("Esecuzione compilazione .NET WinUI 3:\n" + " ".join(cmd) + "\n")
     res = subprocess.run(cmd, cwd=str(PROJECT_ROOT))
+    if res.returncode != 0:
+        assets_json = PROJECT_ROOT / "src" / "Getly.UI" / "obj" / "project.assets.json"
+        if assets_json.exists():
+            print("  -> Primo publish fallito; riprovo con --no-restore usando project.assets.json esistente...")
+            res = subprocess.run([*cmd, "--no-restore"], cwd=str(PROJECT_ROOT))
     if res.returncode != 0:
         raise RuntimeError(f".NET publish failed with exit code {res.returncode}")
 
@@ -294,7 +315,97 @@ def step_4_build_installer(ico_path: Path, png_path: Path, workpath: Path | None
     return setup_output
 
 
+def _find_vpk_executable() -> str:
+    vpk = shutil.which("vpk")
+    if vpk:
+        return vpk
+    candidate = Path.home() / ".dotnet" / "tools" / "vpk.exe"
+    if candidate.is_file():
+        return str(candidate)
+    raise FileNotFoundError("Velopack CLI (vpk) non trovato nel PATH o in ~/.dotnet/tools/vpk.exe!")
+
+
+def step_4_build_velopack(
+    version: str,
+    ico_path: Path,
+    splash_path: Path,
+    download_previous: bool = True,
+) -> Path:
+    print("\n" + "=" * 70)
+    print(f"[4/4] GENERAZIONE PACCHETTO VELOPACK v{version} (Setup Zero-UAC + Delta)")
+    print("=" * 70)
+
+    vpk_exe = _find_vpk_executable()
+    if RELEASES_DIR.exists() and not _safe_rmtree(RELEASES_DIR):
+        raise PermissionError(f"Impossibile pulire {RELEASES_DIR}.")
+    RELEASES_DIR.mkdir(parents=True, exist_ok=True)
+
+    if download_previous:
+        dl_cmd = [
+            vpk_exe,
+            "download",
+            "github",
+            "--repoUrl",
+            GITHUB_REPO_URL,
+            "--outputDir",
+            str(RELEASES_DIR),
+        ]
+        print("Tentativo download release precedente per delta update:\n" + " ".join(dl_cmd))
+        dl_res = subprocess.run(dl_cmd, cwd=str(PROJECT_ROOT), check=False)
+        if dl_res.returncode != 0:
+            print("  -> Nessuna release precedente scaricata (prima release o offline): genero pacchetto full.")
+
+    pack_cmd = [
+        vpk_exe,
+        "pack",
+        "--packId",
+        "Getly",
+        "--packVersion",
+        version,
+        "--packDir",
+        str(GETLY_DIST_DIR),
+        "--mainExe",
+        "Getly.exe",
+        "--packTitle",
+        "Getly",
+        "--packAuthors",
+        "Getly Open Source",
+        "--icon",
+        str(ico_path),
+        "--splashImage",
+        str(splash_path),
+        "--delta",
+        "BestSpeed",
+        "--outputDir",
+        str(RELEASES_DIR),
+    ]
+    print("\nEsecuzione vpk pack:\n" + " ".join(pack_cmd) + "\n")
+    res = subprocess.run(pack_cmd, cwd=str(PROJECT_ROOT))
+    if res.returncode != 0:
+        raise RuntimeError(f"vpk pack failed with exit code {res.returncode}")
+
+    setup_exe = RELEASES_DIR / "Getly-win-Setup.exe"
+    full_nupkg = RELEASES_DIR / f"Getly-{version}-full.nupkg"
+    feed_json = RELEASES_DIR / "releases.win.json"
+    for required in (setup_exe, full_nupkg, feed_json):
+        if not required.is_file():
+            raise FileNotFoundError(f"Expected Velopack artifact missing: {required}")
+
+    print(f"\n[+] Setup Velopack zero-UAC generato: {setup_exe} ({setup_exe.stat().st_size:,} bytes)")
+    print(f"[+] Pacchetto completo: {full_nupkg} ({full_nupkg.stat().st_size:,} bytes)")
+    return setup_exe
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Build & Packaging system for Getly")
+    parser.add_argument("--version", default=read_project_version(), help="Semantic version (default: VERSION file)")
+    parser.add_argument("--no-delta", action="store_true", help="Skip downloading previous GitHub release for delta diff")
+    parser.add_argument("--legacy-installer", action="store_true", help="Build legacy Tkinter Getly_Setup.exe instead of Velopack")
+    parser.add_argument("--publish", action="store_true", help="Publish generated dist/Releases artifacts to GitHub Releases via gh")
+    args = parser.parse_args()
+
+    version = args.version.strip()
+
     DIST_DIR.mkdir(parents=True, exist_ok=True)
     if GETLY_DIST_DIR.exists():
         print(f"Pulizia preventiva di {GETLY_DIST_DIR}...")
@@ -313,20 +424,48 @@ def main() -> None:
         setup_workpath = BUILD_DIR / f"work_setup_{stamp}"
         print(f"Workdir Getly_Setup bloccata; uso {setup_workpath}...")
 
-    ico_path, png_path = step_1_generate_icons()
+    ico_path, png_path, splash_path = step_1_generate_icons()
     engine_exe = step_2_build_engine(ico_path, workpath=engine_workpath)
-    frontend_exe = step_3_build_frontend(ico_path, png_path)
-    setup_path = step_4_build_installer(ico_path, png_path, workpath=setup_workpath)
+    frontend_exe = step_3_build_frontend(ico_path, png_path, version=version)
+
+    if args.legacy_installer:
+        setup_path = step_4_build_installer(ico_path, png_path, workpath=setup_workpath)
+    else:
+        setup_path = step_4_build_velopack(
+            version=version,
+            ico_path=ico_path,
+            splash_path=splash_path,
+            download_previous=not args.no_delta,
+        )
 
     total_bytes = sum(f.stat().st_size for f in GETLY_DIST_DIR.rglob("*") if f.is_file())
     print("\n" + "=" * 70)
-    print("RIEPILOGO DISTRIBUZIONE LEGGERA GETLY")
+    print(f"RIEPILOGO DISTRIBUZIONE GETLY v{version}")
     print("=" * 70)
     print(f"1. Cartella Applicazione:     {GETLY_DIST_DIR} ({total_bytes / (1024 * 1024):.1f} MB)")
     print(f"2. Frontend WinUI 3:          {frontend_exe}")
     print(f"3. Motore Headless:           {engine_exe}")
-    print(f"4. Installer Proprietario:    {setup_path} ({setup_path.stat().st_size / (1024 * 1024):.1f} MB)")
+    print(f"4. Setup Installer:           {setup_path} ({setup_path.stat().st_size / (1024 * 1024):.1f} MB)")
     print("=" * 70)
+
+    if args.publish and not args.legacy_installer:
+        gh_exe = shutil.which("gh") or r"C:\Program Files\GitHub CLI\gh.exe"
+        assets = [str(p) for p in sorted(RELEASES_DIR.iterdir()) if p.is_file()]
+        rel_cmd = [
+            gh_exe,
+            "release",
+            "create",
+            f"v{version}",
+            *assets,
+            "--title",
+            f"Getly v{version}",
+            "--notes",
+            f"Getly v{version} release (Velopack zero-UAC installer & delta update feed).",
+        ]
+        print("\nPubblicazione su GitHub Releases:\n" + " ".join(rel_cmd))
+        pub_res = subprocess.run(rel_cmd, cwd=str(PROJECT_ROOT))
+        if pub_res.returncode != 0:
+            raise RuntimeError(f"gh release create failed with exit code {pub_res.returncode}")
 
 
 if __name__ == "__main__":

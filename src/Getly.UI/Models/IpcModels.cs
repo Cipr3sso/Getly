@@ -331,3 +331,27 @@ public sealed record BatchTaskRequest(
     int Priority = 4,
     long TotalSize = 0);
 
+public sealed record IntegrityCheckResultDto
+{
+    [JsonPropertyName("ok")]
+    public bool Ok { get; init; }
+
+    [JsonPropertyName("status")]
+    public string Status { get; init; } = "unknown";
+
+    [JsonPropertyName("message")]
+    public string Message { get; init; } = string.Empty;
+
+    [JsonPropertyName("actual_size")]
+    public long ActualSize { get; init; }
+
+    [JsonPropertyName("expected_size")]
+    public long ExpectedSize { get; init; }
+
+    [JsonPropertyName("sha256")]
+    public string? Sha256 { get; init; }
+
+    [JsonPropertyName("filename")]
+    public string Filename { get; init; } = string.Empty;
+}
+

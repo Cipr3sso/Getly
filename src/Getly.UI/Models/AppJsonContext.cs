@@ -13,6 +13,7 @@ namespace Getly.UI.Models;
 [JsonSerializable(typeof(List<TorrentFileDto>))]
 [JsonSerializable(typeof(TorrentMetadataDto))]
 [JsonSerializable(typeof(SiteGrabResultDto))]
+[JsonSerializable(typeof(IntegrityCheckResultDto))]
 [JsonSerializable(typeof(GetlySettingsModel))]
 internal partial class AppJsonContext : JsonSerializerContext
 {

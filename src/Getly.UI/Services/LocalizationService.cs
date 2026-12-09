@@ -153,4 +153,20 @@ public sealed partial class LocalizationService : ObservableObject
     public string AddDialogPrompt => T("Inserisci l'URL HTTP/HTTPS, link Magnet o seleziona un file .torrent:", "Enter HTTP/HTTPS URL, Magnet link, or choose a .torrent file:");
     public string AddDialogPlaceholder => T("Incolla URL HTTP/HTTPS, Magnet o .torrent...", "Paste HTTP/HTTPS URL, Magnet or .torrent...");
     public string AddDialogBrowseTorrent => T("Sfoglia .torrent...", "Browse .torrent...");
+
+    // Context Menu Integrity & Redownload
+    public string MenuRedownload => T("Riscarica file", "Redownload file");
+    public string MenuVerifyIntegrity => T("Verifica integrità", "Verify integrity");
+
+    // Auto-Update Settings & Banner
+    public string CardUpdatesTitle => T("Aggiornamenti automatici", "Automatic Updates");
+    public string CurrentVersionLabel => T("Versione installata:", "Installed version:");
+    public string ToggleAutoCheckUpdates => T("Controlla automaticamente nuovi aggiornamenti all'avvio", "Automatically check for updates at startup");
+    public string BtnCheckUpdates => T("Controlla aggiornamenti", "Check for updates");
+    public string BtnUpdateNow => T("Aggiorna e riavvia", "Update & Restart");
+    public string UpdateChecking => T("Controllo aggiornamenti in corso...", "Checking for updates...");
+    public string UpdateUpToDate => T("Getly è già aggiornato all'ultima versione.", "Getly is already up to date.");
+    public string UpdateAvailableTitle => T("Aggiornamento disponibile", "Update available");
+    public string UpdateDownloading => T("Download aggiornamento in corso...", "Downloading update...");
+    public string UpdateDevModeNote => T("Aggiornamento automatico attivo nella versione installata con Setup.", "Automatic updates are active in Setup-installed builds.");
 }

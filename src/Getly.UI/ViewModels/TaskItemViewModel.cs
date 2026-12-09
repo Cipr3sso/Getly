@@ -70,6 +70,9 @@ public partial class TaskItemViewModel : ObservableObject
     private bool _isCloudflareError;
 
     [ObservableProperty]
+    private bool _isIntegrityError;
+
+    [ObservableProperty]
     private bool _isTorrent;
 
     [ObservableProperty]
@@ -81,10 +84,17 @@ public partial class TaskItemViewModel : ObservableObject
 
     public bool CanDownloadNow => !IsDeleted && !IsCompleted;
 
+    public bool CanRedownload => !IsDeleted && !string.IsNullOrWhiteSpace(Url) && !Url.StartsWith("file://", StringComparison.OrdinalIgnoreCase);
+
     partial void OnIsCompletedChanged(bool value)
     {
         OnPropertyChanged(nameof(CanPauseOrResume));
         OnPropertyChanged(nameof(CanDownloadNow));
+    }
+
+    partial void OnUrlChanged(string value)
+    {
+        OnPropertyChanged(nameof(CanRedownload));
     }
 
     partial void OnIsDeletedChanged(bool value)
@@ -92,6 +102,7 @@ public partial class TaskItemViewModel : ObservableObject
         OnPropertyChanged(nameof(IsNotDeleted));
         OnPropertyChanged(nameof(CanPauseOrResume));
         OnPropertyChanged(nameof(CanDownloadNow));
+        OnPropertyChanged(nameof(CanRedownload));
     }
 
     [ObservableProperty]
@@ -195,6 +206,10 @@ public partial class TaskItemViewModel : ObservableObject
              || ErrorMessage.Contains("WAF", StringComparison.OrdinalIgnoreCase)
              || ErrorMessage.Contains("Captcha", StringComparison.OrdinalIgnoreCase)
              || ErrorMessage.Contains("Turnstile", StringComparison.OrdinalIgnoreCase));
+        IsIntegrityError = IsError && !string.IsNullOrWhiteSpace(ErrorMessage) &&
+            (ErrorMessage.Contains("Integrità", StringComparison.OrdinalIgnoreCase)
+             || ErrorMessage.Contains("corrotto", StringComparison.OrdinalIgnoreCase)
+             || ErrorMessage.Contains("integrity", StringComparison.OrdinalIgnoreCase));
         IsPendingConfirmation = string.Equals(dto.Status, "WAITING", StringComparison.OrdinalIgnoreCase)
                                 || string.Equals(dto.Status, "PENDING_CONFIRMATION", StringComparison.OrdinalIgnoreCase)
                                 || string.Equals(dto.Status, "WAITING_CONFIRMATION", StringComparison.OrdinalIgnoreCase)
@@ -253,9 +268,11 @@ public partial class TaskItemViewModel : ObservableObject
                 break;
             case "FAILED":
             case "ERROR":
-                StatusDisplay = en ? "Error" : "Errore";
+                StatusDisplay = IsIntegrityError
+                    ? (en ? "Corrupt file" : "File corrotto")
+                    : (en ? "Error" : "Errore");
                 StatusColor = "#EF4444"; // Vibrant Red
-                StatusIconGlyph = "\uEB90"; // Error badge
+                StatusIconGlyph = IsIntegrityError ? "\uE7BA" : "\uEB90"; // Warning or Error badge
                 break;
             case "WAITING":
             case "PENDING_CONFIRMATION":
@@ -414,7 +431,7 @@ public partial class TaskItemViewModel : ObservableObject
         return $"{d:0.#} {suffixes[i]}";
     }
 
-    private static string FormatSize(long downloaded, long total)
+    public static string FormatSize(long downloaded, long total)
     {
         if (total <= 0)
             return FormatBytes(downloaded);

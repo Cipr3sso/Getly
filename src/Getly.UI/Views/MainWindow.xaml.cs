@@ -14,6 +14,7 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
 using Windows.Storage.Pickers;
@@ -218,6 +219,21 @@ public sealed partial class MainWindow : Window
                     break;
                 }
             }
+
+            string[] pngCandidates = new[]
+            {
+                System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "app_icon.png"),
+                System.IO.Path.Combine(AppContext.BaseDirectory, "assets", "app_icon.png"),
+                System.IO.Path.Combine(AppContext.BaseDirectory, "app_icon.png")
+            };
+            foreach (var p in pngCandidates)
+            {
+                if (System.IO.File.Exists(p))
+                {
+                    TitleBarAppIcon.Source = new BitmapImage(new Uri(p));
+                    break;
+                }
+            }
         }
         catch { }
     }
@@ -228,6 +244,22 @@ public sealed partial class MainWindow : Window
         {
             _initialized = true;
             await ViewModel.InitializeAsync();
+            _ = TriggerStartupUpdateCheckAsync();
+        }
+    }
+
+    private async Task TriggerStartupUpdateCheckAsync()
+    {
+        try
+        {
+            await Task.Delay(3000);
+            if (ViewModel.AutoCheckUpdates)
+            {
+                await ViewModel.CheckForUpdatesAsync(silent: true);
+            }
+        }
+        catch
+        {
         }
     }
 
@@ -1675,6 +1707,150 @@ public sealed partial class MainWindow : Window
         {
             ViewModel.PauseTaskCommand.Execute(task);
         }
+    }
+
+    private void OnRedownloadTaskClick(object sender, RoutedEventArgs e)
+    {
+        var task = GetTask(sender);
+        if (task != null)
+        {
+            ViewModel.RedownloadTaskCommand.Execute(task);
+        }
+    }
+
+    private async void OnVerifyIntegrityClick(object sender, RoutedEventArgs e)
+    {
+        var task = GetTask(sender);
+        if (task == null || _isDialogOpen) return;
+
+        var res = await ViewModel.VerifyTaskIntegrityAsync(task);
+        if (res == null) return;
+
+        _isDialogOpen = true;
+        try
+        {
+            bool en = ViewModel.L.IsEnglish;
+            var body = new StackPanel { Spacing = 10, MinWidth = 420 };
+            body.Children.Add(new TextBlock
+            {
+                Text = res.Filename,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Foreground = GetThemePrimaryBrush(),
+                TextWrapping = TextWrapping.Wrap
+            });
+            body.Children.Add(new TextBlock
+            {
+                Text = res.Message,
+                Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(
+                    res.Ok
+                        ? Windows.UI.Color.FromArgb(255, 16, 185, 129)
+                        : Windows.UI.Color.FromArgb(255, 239, 68, 68)),
+                FontWeight = Microsoft.UI.Text.FontWeights.Medium,
+                TextWrapping = TextWrapping.Wrap
+            });
+            body.Children.Add(new TextBlock
+            {
+                Text = en
+                    ? $"Size on disk: {res.ActualSize:N0} bytes"
+                    : $"Dimensione su disco: {res.ActualSize:N0} byte",
+                FontSize = 12,
+                Foreground = GetThemeSecondaryBrush()
+            });
+            if (!string.IsNullOrWhiteSpace(res.Sha256))
+            {
+                body.Children.Add(new TextBlock
+                {
+                    Text = "SHA-256:",
+                    FontSize = 11,
+                    Foreground = GetThemeSecondaryBrush()
+                });
+                body.Children.Add(new TextBox
+                {
+                    Text = res.Sha256,
+                    IsReadOnly = true,
+                    FontSize = 11,
+                    FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas")
+                });
+            }
+
+            var dialog = new ContentDialog
+            {
+                Title = en ? "File Integrity Verification" : "Verifica Integrità File",
+                Content = body,
+                CloseButtonText = en ? "Close" : "Chiudi",
+                DefaultButton = ContentDialogButton.Close
+            };
+            if (!res.Ok && task.CanRedownload)
+            {
+                dialog.PrimaryButtonText = en ? "Redownload now" : "Riscarica ora";
+                dialog.DefaultButton = ContentDialogButton.Primary;
+            }
+            PrepareDialog(dialog);
+
+            var dialogResult = await dialog.ShowAsync();
+            if (dialogResult == ContentDialogResult.Primary && !res.Ok)
+            {
+                ViewModel.RedownloadTaskCommand.Execute(task);
+            }
+        }
+        finally
+        {
+            _isDialogOpen = false;
+        }
+    }
+
+    private async void OnCheckForUpdatesClick(object sender, RoutedEventArgs e)
+    {
+        await ViewModel.CheckForUpdatesAsync(silent: false);
+    }
+
+    private async void OnInstallUpdateClick(object sender, RoutedEventArgs e)
+    {
+        if (!ViewModel.HasPendingUpdate || ViewModel.IsDownloadingUpdate) return;
+
+        bool hasActiveDownloads = ViewModel.Tasks.Any(t => t.IsActive && !t.IsDeleted);
+        if (hasActiveDownloads)
+        {
+            if (_isDialogOpen) return;
+            _isDialogOpen = true;
+            try
+            {
+                bool en = ViewModel.L.IsEnglish;
+                var dialog = new ContentDialog
+                {
+                    Title = en ? "Active Downloads in Progress" : "Download attivi in corso",
+                    Content = new TextBlock
+                    {
+                        Text = en
+                            ? "Getly will pause active downloads, install the update, and restart automatically."
+                            : "Getly metterà in pausa i download attivi, installerà l'aggiornamento e si riavvierà automaticamente.",
+                        TextWrapping = TextWrapping.Wrap,
+                        Foreground = GetThemeSecondaryBrush()
+                    },
+                    PrimaryButtonText = en ? "Pause & Update" : "Metti in pausa e aggiorna",
+                    CloseButtonText = en ? "Cancel" : "Annulla",
+                    DefaultButton = ContentDialogButton.Primary
+                };
+                PrepareDialog(dialog);
+                var choice = await dialog.ShowAsync();
+                if (choice != ContentDialogResult.Primary)
+                {
+                    return;
+                }
+            }
+            finally
+            {
+                _isDialogOpen = false;
+            }
+        }
+
+        await ViewModel.DownloadAndApplyUpdateAsync(onBeforeRestart: () =>
+        {
+            _hangWatchdog?.Dispose();
+            _hangWatchdog = null;
+            _trayManager.RemoveTrayIcon();
+            _trayManager.Dispose();
+        });
     }
 
     private void OnOpenFolderClick(object sender, RoutedEventArgs e)

@@ -288,6 +288,11 @@ class StateStore:
             for r in rows
         ]
 
+    def delete_chunks(self, task_id: str) -> None:
+        with self._get_connection() as conn:
+            conn.execute("DELETE FROM chunks WHERE task_id = ?;", (task_id,))
+            conn.commit()
+
     @staticmethod
     def _row_to_task(r: tuple) -> DownloadTask:
         raw_filename = r[4]

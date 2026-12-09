@@ -4,10 +4,11 @@ Generates multi-resolution .ico and crisp .png icons with diagonal purple-magent
 gradient squircle and sharp 45-degree rocket silhouette, with 4x supersampling.
 """
 
+import logging
 import math
 import os
+import shutil
 import sys
-import logging
 from collections import deque
 from pathlib import Path
 from typing import Optional, Tuple, Dict, Any
@@ -22,34 +23,83 @@ logger = logging.getLogger(__name__)
 
 def process_custom_logo(custom_logo_path: Path, target_size: int = 256) -> Image.Image:
     """
-    Loads custom_logo.png, removes the outer background outside the squircle
-    by making it transparent via flood-fill from the 4 corners, and resizes to target_size.
+    Loads custom_logo.png, removes solid white corner backgrounds only if corners are opaque,
+    trims excess transparent padding around the icon (alpha > 16) with 4% margin,
+    and resizes cleanly to target_size x target_size.
     """
     img = Image.open(custom_logo_path).convert("RGBA")
     w, h = img.size
     arr = np.array(img)
 
-    visited = np.zeros((h, w), dtype=bool)
     corners = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)]
-    q = deque(corners)
-    for cx, cy in corners:
-        visited[cy, cx] = True
+    corners_already_transparent = all(int(arr[cy, cx, 3]) < 32 for cx, cy in corners)
 
-    while q:
-        x, y = q.popleft()
-        arr[y, x, 3] = 0  # Set alpha to 0 (transparent)
-        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-            nx, ny = x + dx, y + dy
-            if 0 <= nx < w and 0 <= ny < h and not visited[ny, nx]:
-                r, g, b = arr[ny, nx, 0], arr[ny, nx, 1], arr[ny, nx, 2]
-                if r >= 235 and g >= 235 and b >= 235:
-                    visited[ny, nx] = True
-                    q.append((nx, ny))
+    if not corners_already_transparent:
+        visited = np.zeros((h, w), dtype=bool)
+        q = deque(corners)
+        for cx, cy in corners:
+            visited[cy, cx] = True
+
+        while q:
+            x, y = q.popleft()
+            arr[y, x, 3] = 0
+            for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                nx, ny = x + dx, y + dy
+                if 0 <= nx < w and 0 <= ny < h and not visited[ny, nx]:
+                    r, g, b = arr[ny, nx, 0], arr[ny, nx, 1], arr[ny, nx, 2]
+                    if r >= 235 and g >= 235 and b >= 235:
+                        visited[ny, nx] = True
+                        q.append((nx, ny))
 
     processed_img = Image.fromarray(arr, mode="RGBA")
-    if target_size != w:
+    bbox = processed_img.getchannel("A").point(lambda v: 255 if v > 16 else 0).getbbox()
+    if bbox is not None:
+        cropped = processed_img.crop(bbox)
+        bw, bh = cropped.size
+        side = max(bw, bh)
+        pad = max(1, int(round(side * 0.04)))
+        canvas_size = side + 2 * pad
+        canvas = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
+        paste_x = (canvas_size - bw) // 2
+        paste_y = (canvas_size - bh) // 2
+        canvas.paste(cropped, (paste_x, paste_y), cropped)
+        processed_img = canvas
+
+    if target_size != processed_img.size[0] or target_size != processed_img.size[1]:
         return processed_img.resize((target_size, target_size), resample=Image.Resampling.LANCZOS)
     return processed_img
+
+
+def create_splash_image(output_path: Path, size: Tuple[int, int] = (460, 260)) -> Path:
+    """
+    Generates a crisp dark Fluent splash card (#14161B background, 1px #2D3340 border)
+    with the centered 128x128 Getly icon and a 2px cyan/blue bottom accent bar.
+    """
+    w, h = size
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    card = Image.new("RGBA", (w, h), (20, 22, 27, 255))
+    draw = ImageDraw.Draw(card)
+
+    # Subtle 1px Fluent border
+    draw.rectangle([0, 0, w - 1, h - 1], outline=(45, 51, 64, 255), width=1)
+
+    # Bottom 2px gradient bar (#2563EB -> #06B6D4)
+    c_start = np.array([37, 99, 235, 255], dtype=np.float32)
+    c_end = np.array([6, 182, 212, 255], dtype=np.float32)
+    xs = np.linspace(0.0, 1.0, w, dtype=np.float32)[:, None]
+    bar_row = ((1.0 - xs) * c_start + xs * c_end).astype(np.uint8)
+    bar_arr = np.tile(bar_row[None, :, :], (2, 1, 1))
+    bar_img = Image.fromarray(bar_arr, mode="RGBA")
+    card.paste(bar_img, (0, h - 2), bar_img)
+
+    # Centered 128x128 Getly icon
+    icon_128 = create_rocket_icon(128).convert("RGBA")
+    ix = (w - 128) // 2
+    iy = (h - 128) // 2 - 4
+    card.paste(icon_128, (ix, iy), icon_128)
+
+    card.save(output_path, format="PNG")
+    return output_path
 
 
 def find_custom_logo_path() -> Optional[Path]:
@@ -200,16 +250,24 @@ def ensure_app_icons(project_root: Optional[Path] = None, force: bool = False) -
 
     ico_path = assets_dir / "app_icon.ico"
     png_path = assets_dir / "app_icon.png"
+    splash_path = assets_dir / "splash.png"
 
     ext_icon_sizes = [16, 32, 48, 128]
     ext_paths = {size: ext_icons_dir / f"icon{size}.png" for size in ext_icon_sizes}
 
-    # Check if files already exist
-    all_exist = ico_path.exists() and png_path.exists() and all(p.exists() for p in ext_paths.values())
-    if all_exist and not force:
-        return {"ico": ico_path, "png": png_path, **{f"ext_{s}": p for s, p in ext_paths.items()}}
+    ui_assets_dir = root / "src" / "Getly.UI" / "Assets"
 
-    logger.info("Generating high-definition rocket brand icons...")
+    # Check if files already exist
+    all_exist = (
+        ico_path.exists()
+        and png_path.exists()
+        and splash_path.exists()
+        and all(p.exists() for p in ext_paths.values())
+    )
+    if all_exist and not force:
+        return {"ico": ico_path, "png": png_path, "splash": splash_path, **{f"ext_{s}": p for s, p in ext_paths.items()}}
+
+    logger.info("Generating high-definition Getly brand icons...")
 
     # Render base 256x256 image
     img_256 = create_rocket_icon(256)
@@ -224,8 +282,20 @@ def ensure_app_icons(project_root: Optional[Path] = None, force: bool = False) -
         resized = img_256.resize((size, size), resample=Image.Resampling.LANCZOS)
         resized.save(path, format="PNG")
 
+    # Velopack splash card
+    create_splash_image(splash_path)
+
+    # Keep WinUI project Assets synchronized when present
+    if (root / "src" / "Getly.UI").is_dir():
+        try:
+            ui_assets_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ico_path, ui_assets_dir / "app_icon.ico")
+            shutil.copy2(png_path, ui_assets_dir / "app_icon.png")
+        except OSError as exc:
+            logger.warning("Could not sync icons to WinUI Assets directory: %s", exc)
+
     logger.info("Successfully generated app icons in %s and %s", assets_dir, ext_icons_dir)
-    return {"ico": ico_path, "png": png_path, **{f"ext_{s}": p for s, p in ext_paths.items()}}
+    return {"ico": ico_path, "png": png_path, "splash": splash_path, **{f"ext_{s}": p for s, p in ext_paths.items()}}
 
 
 def register_windows_app_user_model_id(app_id: str = "Getly", ico_path: Optional[str] = None) -> bool:

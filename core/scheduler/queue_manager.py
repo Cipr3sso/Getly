@@ -11,6 +11,7 @@ from core.network.session_pool import MultiInterfaceSessionPool
 from core.network.interface_detector import InterfaceDetector
 from core.cnl.models import CNLDecryptedPackage
 from core.engine.downloader import DownloadEngine
+from core.engine.integrity import verify_downloaded_file
 from core.engine.media_extractor import is_media_stream_url, MediaExtractor
 from core.engine.probe import is_dynamic_hoster_url, is_ephemeral_cdn_url
 from core.engine.stream_downloader import StreamDownloadEngine
@@ -290,7 +291,7 @@ class QueueManager:
                     logger.info("File %s restored on disk for task %s.", target_path, task.task_id)
                     task.error_message = None
                     self.state_store.update_task_status(task.task_id, DownloadStatus.DELETED, error=None)
-                elif task.status == DownloadStatus.FAILED:
+                elif task.status == DownloadStatus.FAILED and task.task_type in ("STREAM", "M3U8") and (task.downloaded_bytes or 0) > 0:
                     if not file_exists and task.destination_dir:
                         dest = Path(task.destination_dir)
                         clean_stem = re.sub(r"\.f\d+$", "", Path(task.filename).stem)
@@ -304,18 +305,20 @@ class QueueManager:
                     if file_exists:
                         sz = target_path.stat().st_size
                         if sz > 0 and (not task.total_size or sz >= task.total_size or task.total_size < 10 * 1024 * 1024):
-                            logger.info(
-                                "Found completed file on disk for FAILED task %s: %s (%d bytes). Recovering to COMPLETED.",
-                                task.task_id,
-                                target_path.name,
-                                sz,
-                            )
-                            task.status = DownloadStatus.COMPLETED
-                            task.error_message = None
-                            task.total_size = sz
-                            task.downloaded_bytes = sz
-                            self.state_store.update_task_status(task.task_id, DownloadStatus.COMPLETED, error=None)
-                            self.state_store.save_task(task)
+                            check_res = verify_downloaded_file(target_path, expected_size=task.total_size or 0)
+                            if check_res.ok:
+                                logger.info(
+                                    "Found completed file on disk for FAILED task %s: %s (%d bytes). Recovering to COMPLETED.",
+                                    task.task_id,
+                                    target_path.name,
+                                    sz,
+                                )
+                                task.status = DownloadStatus.COMPLETED
+                                task.error_message = None
+                                task.total_size = sz
+                                task.downloaded_bytes = sz
+                                self.state_store.update_task_status(task.task_id, DownloadStatus.COMPLETED, error=None)
+                                self.state_store.save_task(task)
             except Exception:
                 pass
 
@@ -799,6 +802,90 @@ class QueueManager:
         """Alias for resume_task on failed tasks."""
         return await self.resume_task(task_id)
 
+    async def redownload_task(self, task_id: str) -> bool:
+        """Cancels active transfer, deletes physical file/chunks, resets progress, and re-enqueues fresh download."""
+        task = self.get_task(task_id)
+        if not task:
+            return False
+
+        if (task.url or "").strip().lower().startswith("file://"):
+            raise ValueError("Impossibile riscaricare un file importato localmente senza URL sorgente")
+
+        self._tasks[task_id] = task
+
+        active_engine = self._active_engines.pop(task_id, None)
+        if active_engine:
+            try:
+                await active_engine.cancel()
+            except Exception as exc:
+                logger.debug("Error cancelling active engine on redownload for %s: %s", task_id, exc)
+
+        target_path = task.target_file
+        if target_path is not None:
+            candidates = [target_path, Path(f"{target_path}.part"), Path(f"{target_path}.ytdl")]
+            for p in candidates:
+                try:
+                    if p.exists():
+                        p.unlink(missing_ok=True)
+                except OSError as exc:
+                    logger.debug("Could not delete %s during redownload: %s", p, exc)
+
+        try:
+            self.state_store.delete_chunks(task_id)
+        except Exception as exc:
+            logger.debug("Could not clear chunk rows for %s: %s", task_id, exc)
+
+        task.downloaded_bytes = 0
+        task.speed_bps = 0.0
+        task.upload_speed_bps = 0.0
+        task.pieces_completed = 0
+        task.error_message = None
+        task.status = DownloadStatus.PENDING
+        self.state_store.save_task(task)
+        await self._enqueue_task(task)
+        logger.info("Scheduled fresh redownload for task %s (%s)", task_id, task.filename or task.url)
+        return True
+
+    async def verify_task_integrity(self, task_id: str) -> Dict[str, Any]:
+        """Verifies on-disk integrity for a task and returns structured diagnostic details."""
+        task = self.get_task(task_id)
+        if not task:
+            raise ValueError(f"Task '{task_id}' not found")
+
+        target_path = task.target_file
+        if target_path is None or not target_path.exists():
+            return {
+                "ok": False,
+                "status": "missing",
+                "message": "File non trovato su disco",
+                "actual_size": 0,
+                "expected_size": task.total_size or 0,
+                "sha256": None,
+                "filename": task.filename or "",
+            }
+
+        res = await asyncio.to_thread(
+            verify_downloaded_file,
+            target_path,
+            task.total_size or 0,
+            None,
+            True,
+        )
+        if not res.ok and task.status == DownloadStatus.COMPLETED:
+            task.status = DownloadStatus.FAILED
+            task.error_message = f"Integrità file non valida: {res.message}"
+            self.state_store.update_task_status(task_id, DownloadStatus.FAILED, task.error_message)
+
+        return {
+            "ok": res.ok,
+            "status": res.status,
+            "message": res.message,
+            "actual_size": res.actual_size,
+            "expected_size": res.expected_size,
+            "sha256": res.sha256,
+            "filename": task.filename or target_path.name,
+        }
+
     async def cancel_task(self, task_id: str) -> bool:
         """Cancels an active or pending task."""
         task = self.get_task(task_id)
@@ -1153,17 +1240,46 @@ class QueueManager:
                         self.state_store.update_task_status(task.task_id, DownloadStatus.FAILED, task.error_message)
                         logger.warning("Task %s completed with 0 bytes: marking FAILED", task.task_id)
                     else:
-                        task.status = DownloadStatus.COMPLETED
-                        task.speed_bps = 0.0
-                        task.upload_speed_bps = 0.0
-                        task.seeds = 0
-                        task.peers = 0
-                        if engine.target_filepath:
-                            task.filename = engine.target_filepath.name
-                        task.total_size = total
-                        task.downloaded_bytes = total
-                        self.state_store.save_task(task)
-                        logger.info("Task %s completed: %s (%d bytes)", task.task_id, task.filename, task.total_size)
+                        integrity_ok = True
+                        integrity_error = ""
+                        if task.task_type != "TORRENT":
+                            check_target = getattr(engine, "target_filepath", None) or task.target_file
+                            if check_target is not None:
+                                expected_sz = (engine.info.total_size if getattr(engine, "info", None) else 0) or 0
+                                expected_md5 = getattr(getattr(engine, "info", None), "content_md5", None)
+                                integrity = await asyncio.to_thread(
+                                    verify_downloaded_file,
+                                    check_target,
+                                    expected_sz,
+                                    expected_md5,
+                                )
+                                if not integrity.ok:
+                                    integrity_ok = False
+                                    integrity_error = f"Integrità file non valida: {integrity.message}"
+
+                        if not integrity_ok:
+                            task.status = DownloadStatus.FAILED
+                            task.speed_bps = 0.0
+                            task.upload_speed_bps = 0.0
+                            task.error_message = integrity_error
+                            self.state_store.update_task_status(task.task_id, DownloadStatus.FAILED, task.error_message)
+                            logger.warning("Task %s failed integrity check: %s", task.task_id, integrity_error)
+                        else:
+                            try:
+                                self.state_store.delete_chunks(task.task_id)
+                            except Exception:
+                                pass
+                            task.status = DownloadStatus.COMPLETED
+                            task.speed_bps = 0.0
+                            task.upload_speed_bps = 0.0
+                            task.seeds = 0
+                            task.peers = 0
+                            if engine.target_filepath:
+                                task.filename = engine.target_filepath.name
+                            task.total_size = total
+                            task.downloaded_bytes = total
+                            self.state_store.save_task(task)
+                            logger.info("Task %s completed: %s (%d bytes)", task.task_id, task.filename, task.total_size)
                 else:
                     task.status = DownloadStatus.FAILED
                     task.speed_bps = 0.0

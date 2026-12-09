@@ -73,4 +73,4 @@ class DownloadTask:
     def target_file(self) -> Optional[Path]:
         if not self.filename:
             return None
-        return self.destination_dir / self.filename
+        return Path(self.destination_dir) / self.filename

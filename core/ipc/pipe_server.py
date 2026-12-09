@@ -85,6 +85,8 @@ class NamedPipeServer:
             "tasks.add_batch": self._rpc_tasks_add_batch,
             "task.pause": self._rpc_task_pause,
             "task.resume": self._rpc_task_resume,
+            "task.redownload": self._rpc_task_redownload,
+            "task.verify_integrity": self._rpc_task_verify_integrity,
             "task.download_now": self._rpc_task_download_now,
             "task.delete": self._rpc_task_delete,
             "task.restore": self._rpc_task_restore,
@@ -332,6 +334,19 @@ class NamedPipeServer:
             raise ValueError("Missing 'task_id' parameter")
         success = await self.queue_manager.resume_task(task_id)
         return {"success": success, "task_id": task_id}
+
+    async def _rpc_task_redownload(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        task_id = params.get("task_id")
+        if not task_id:
+            raise ValueError("Missing 'task_id' parameter")
+        success = await self.queue_manager.redownload_task(task_id)
+        return {"success": success, "task_id": task_id}
+
+    async def _rpc_task_verify_integrity(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        task_id = params.get("task_id")
+        if not task_id:
+            raise ValueError("Missing 'task_id' parameter")
+        return await self.queue_manager.verify_task_integrity(task_id)
 
     async def _rpc_task_download_now(self, params: Dict[str, Any]) -> Dict[str, Any]:
         task_id = params.get("task_id")

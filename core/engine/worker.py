@@ -1,9 +1,11 @@
 import asyncio
 import email.utils
 import logging
+from pathlib import Path
 import random
+import re
 from datetime import datetime, timezone
-from typing import Optional, Callable
+from typing import Any, Callable, Optional
 import aiohttp
 
 try:
@@ -73,6 +75,52 @@ class ChunkWorker:
 
     def stop(self) -> None:
         self._is_stopped = True
+
+    @staticmethod
+    def _is_unexpected_html_response(content_type: Optional[str], filepath: Optional[Path]) -> bool:
+        if not content_type:
+            return False
+        ctype = content_type.lower()
+        if "text/html" not in ctype and "application/xhtml" not in ctype:
+            return False
+        ext = filepath.suffix.lower() if filepath is not None else ""
+        return ext not in {"", ".html", ".htm", ".xhtml", ".txt", ".php", ".asp", ".aspx"}
+
+    @staticmethod
+    def _parse_content_range_start(header_val: Optional[str]) -> Optional[int]:
+        if not header_val:
+            return None
+        match = re.search(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", header_val, re.IGNORECASE)
+        if not match:
+            return None
+        return int(match.group(1))
+
+    @classmethod
+    def _validate_chunk_response(
+        cls,
+        status: int,
+        headers: Any,
+        start_offset: int,
+        filepath: Optional[Path],
+    ) -> Optional[str]:
+        ctype = None
+        content_range = None
+        if headers:
+            ctype = headers.get("Content-Type") or headers.get("content-type")
+            content_range = headers.get("Content-Range") or headers.get("content-range")
+
+        if cls._is_unexpected_html_response(ctype, filepath):
+            return f"Ricevuta pagina HTML anziché dati binari ({ctype})"
+
+        if status == 200 and start_offset > 0:
+            return "Server ignored Range header (HTTP 200 instead of 206)"
+
+        if status == 206 and content_range:
+            cr_start = cls._parse_content_range_start(content_range)
+            if cr_start is not None and cr_start != start_offset:
+                return f"Content-Range mismatch (expected {start_offset}, got {cr_start})"
+
+        return None
 
     @staticmethod
     def parse_retry_after(header_value: Optional[str]) -> Optional[float]:
@@ -205,6 +253,7 @@ class ChunkWorker:
                                 resp.status,
                             )
                             if HAVE_CURL_CFFI:
+                                curl_partial = False
                                 try:
                                     req_headers = sanitize_headers_for_impersonation(headers)
                                     if self.user_agent:
@@ -219,32 +268,59 @@ class ChunkWorker:
                                             self.last_error = err_msg
                                             raise DownloadError(err_msg)
                                         if curl_resp.status_code in (200, 206):
+                                            validation_err = self._validate_chunk_response(
+                                                curl_resp.status_code,
+                                                getattr(curl_resp, "headers", None),
+                                                start_offset,
+                                                getattr(self.storage, "filepath", None),
+                                            )
+                                            if validation_err:
+                                                self.last_error = validation_err
+                                                raise DownloadError(validation_err)
                                             write_offset = start_offset
                                             async for chunk_bytes in curl_resp.aiter_content(self.read_buffer_size):
                                                 if self._is_stopped:
                                                     return False
+                                                remaining = (end_offset + 1) - write_offset
+                                                if remaining <= 0:
+                                                    break
                                                 if chunk_bytes:
+                                                    if len(chunk_bytes) > remaining:
+                                                        chunk_bytes = chunk_bytes[:remaining]
                                                     await self.storage.write(write_offset, chunk_bytes)
                                                     write_offset += len(chunk_bytes)
                                                     chunk.bytes_downloaded += len(chunk_bytes)
                                                     if self.on_bytes_received:
                                                         self.on_bytes_received(len(chunk_bytes), self.adapter)
-                                            if hasattr(self.storage, "flush"):
-                                                await self.storage.flush()
-                                            self.planner.mark_completed(chunk.chunk_id)
-                                            logger.info(
-                                                "Worker %d [%s] successfully completed chunk %d via curl_cffi fallback",
-                                                self.worker_id,
-                                                self.adapter.name,
-                                                chunk.chunk_id,
+                                            if write_offset >= end_offset + 1:
+                                                if hasattr(self.storage, "flush"):
+                                                    await self.storage.flush()
+                                                self.planner.mark_completed(chunk.chunk_id)
+                                                logger.info(
+                                                    "Worker %d [%s] successfully completed chunk %d via curl_cffi fallback",
+                                                    self.worker_id,
+                                                    self.adapter.name,
+                                                    chunk.chunk_id,
+                                                )
+                                                return True
+                                            self.last_error = (
+                                                f"curl_cffi stream disconnected mid-chunk {chunk.chunk_id} "
+                                                f"({chunk.bytes_downloaded}/{chunk.size} bytes)"
                                             )
-                                            return True
+                                            logger.warning("Worker %d %s", self.worker_id, self.last_error)
+                                            if write_offset > start_offset:
+                                                curl_partial = True
                                 except DownloadError as de:
                                     self.last_error = str(de)
                                     logger.warning("Worker %d curl_cffi fallback failed: %s", self.worker_id, de)
                                 except Exception as curl_err:
                                     self.last_error = str(curl_err)
                                     logger.warning("Worker %d curl_cffi fallback failed: %s", self.worker_id, curl_err)
+
+                                if curl_partial:
+                                    delay = min(2 ** attempt + random.uniform(0.5, 1.5), 15.0)
+                                    await asyncio.sleep(delay)
+                                    continue
 
                             if self.on_ip_forbidden:
                                 self.on_ip_forbidden(self.adapter)
@@ -270,7 +346,7 @@ class ChunkWorker:
                             await asyncio.sleep(delay)
                             continue
 
-                        # 4. Handle unexpected non-success status
+                        # 4. Handle unexpected non-success status or mismatched range/HTML payload
                         if resp.status not in (200, 206):
                             self.last_error = f"HTTP {resp.status}"
                             logger.warning(
@@ -284,12 +360,36 @@ class ChunkWorker:
                             )
                             return False
 
-                        # 5. Stream content blocks
+                        validation_err = self._validate_chunk_response(
+                            resp.status,
+                            resp.headers,
+                            start_offset,
+                            getattr(self.storage, "filepath", None),
+                        )
+                        if validation_err:
+                            self.last_error = validation_err
+                            logger.warning(
+                                "Worker %d [%s] invalid response for chunk %d: %s",
+                                self.worker_id,
+                                self.adapter.name,
+                                chunk.chunk_id,
+                                validation_err,
+                            )
+                            return False
+
+                        # 5. Stream content blocks (clamped strictly to [start_offset, end_offset])
                         current_offset = start_offset
                         while not self._is_stopped:
+                            remaining = (end_offset + 1) - current_offset
+                            if remaining <= 0:
+                                break
+
                             block = await resp.content.read(self.read_buffer_size)
                             if not block:
                                 break
+
+                            if len(block) > remaining:
+                                block = block[:remaining]
 
                             block_len = len(block)
                             if self.speed_limiter:

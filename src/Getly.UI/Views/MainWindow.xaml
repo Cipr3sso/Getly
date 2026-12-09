@@ -101,19 +101,14 @@
             </Grid.ColumnDefinitions>
 
             <StackPanel Grid.Column="0" Margin="14,0,0,0" Orientation="Horizontal" VerticalAlignment="Center" Spacing="8">
-                <Border
-                    Width="24"
-                    Height="24"
-                    CornerRadius="6"
-                    Background="{ThemeResource BrandSoftFillBrush}"
-                    BorderBrush="{ThemeResource BrandSoftBorderBrush}"
-                    BorderThickness="1"
-                    VerticalAlignment="Center">
-                    <FontIcon Glyph="&#xE896;" FontSize="12" Foreground="{ThemeResource BrandAccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                </Border>
+                <Image
+                    x:Name="TitleBarAppIcon"
+                    Width="22"
+                    Height="22"
+                    VerticalAlignment="Center" />
                 <TextBlock Text="Getly" FontWeight="SemiBold" FontSize="12" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" />
                 <Border Background="{ThemeResource BrandSoftFillBrush}" BorderBrush="{ThemeResource BrandSoftBorderBrush}" BorderThickness="1" CornerRadius="4" Padding="6,2,6,2" VerticalAlignment="Center">
-                    <TextBlock Text="v1.0 Preview" FontSize="10" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" FontWeight="SemiBold" />
+                    <TextBlock Text="{x:Bind ViewModel.AppVersionBadge, Mode=OneWay}" FontSize="10" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" FontWeight="SemiBold" />
                 </Border>
             </StackPanel>
 
@@ -178,11 +173,32 @@
 
             <!-- Main Content Container with Multi-Views -->
             <Grid x:Name="RootContentArea" Margin="0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <InfoBar
+                    x:Name="UpdateInfoBar"
+                    Grid.Row="0"
+                    Margin="16,10,16,0"
+                    IsOpen="{x:Bind ViewModel.IsUpdateBannerOpen, Mode=TwoWay}"
+                    Severity="Informational"
+                    Title="{x:Bind ViewModel.UpdateBannerTitle, Mode=OneWay}"
+                    Message="{x:Bind ViewModel.UpdateBannerMessage, Mode=OneWay}">
+                    <InfoBar.ActionButton>
+                        <Button
+                            Content="{x:Bind ViewModel.L.BtnUpdateNow, Mode=OneWay}"
+                            Style="{StaticResource AccentButtonStyle}"
+                            IsEnabled="{x:Bind ViewModel.CanCheckUpdates, Mode=OneWay}"
+                            Click="OnInstallUpdateClick" />
+                    </InfoBar.ActionButton>
+                </InfoBar>
 
                 <!-- ========================================================================= -->
                 <!-- VIEW 1: DOWNLOADS VIEW                                                    -->
                 <!-- ========================================================================= -->
-                <Grid x:Name="DownloadsView" Visibility="Visible" Padding="16,12,16,8" RowSpacing="10">
+                <Grid x:Name="DownloadsView" Grid.Row="1" Visibility="Visible" Padding="16,12,16,8" RowSpacing="10">
                     <Grid.RowDefinitions>
                         <!-- Command Bar -->
                         <RowDefinition Height="Auto" />
@@ -363,12 +379,18 @@
                                             <MenuFlyoutItem Text="Elimina definitivamente" Icon="Delete" Click="OnPermanentDeleteClick" Visibility="{x:Bind IsDeleted, Mode=OneWay}" />
                                             <MenuFlyoutItem Text="Avvia / Riprendi" Icon="Play" Click="OnResumeTaskClick" Visibility="{x:Bind CanPauseOrResume, Mode=OneWay}" />
                                             <MenuFlyoutItem Text="Pausa" Icon="Pause" Click="OnPauseTaskClick" Visibility="{x:Bind CanPauseOrResume, Mode=OneWay}" />
+                                            <MenuFlyoutItem Text="{x:Bind services:LocalizationService.Instance.MenuRedownload, Mode=OneWay}" Icon="Refresh" Click="OnRedownloadTaskClick" Visibility="{x:Bind CanRedownload, Mode=OneWay}" />
                                             <MenuFlyoutItem Text="Risolvi verifica nel browser" Icon="Globe" Visibility="{x:Bind IsCloudflareError, Mode=OneWay}" Click="OnSolveCloudflareClick" />
                                             <MenuFlyoutSeparator Visibility="{x:Bind CanPauseOrResume, Mode=OneWay}" />
                                             <MenuFlyoutItem Text="Apri nella finestra mini" Icon="OpenWith" Click="OnShowFloatingWindowClick" Visibility="{x:Bind IsNotDeleted, Mode=OneWay}" />
                                             <MenuFlyoutItem Text="Dettagli del download" Icon="Document" Click="OnShowDetailsClick" />
                                             <MenuFlyoutItem Text="Mostra nella cartella" Icon="Folder" Click="OnOpenFolderClick" />
                                             <MenuFlyoutItem Text="Apri file" Icon="OpenFile" Click="OnOpenFileClick" />
+                                            <MenuFlyoutItem Text="{x:Bind services:LocalizationService.Instance.MenuVerifyIntegrity, Mode=OneWay}" Click="OnVerifyIntegrityClick" Visibility="{x:Bind IsCompleted, Mode=OneWay}">
+                                                <MenuFlyoutItem.Icon>
+                                                    <FontIcon Glyph="&#xEA18;" />
+                                                </MenuFlyoutItem.Icon>
+                                            </MenuFlyoutItem>
                                             <MenuFlyoutItem Text="Copia URL sorgente" Icon="Copy" Click="OnCopyUrlClick" />
                                             <MenuFlyoutSeparator Visibility="{x:Bind IsNotDeleted, Mode=OneWay}" />
                                             <MenuFlyoutItem Text="Rimuovi dalla lista" Icon="Delete" Click="OnRemoveFromListClick" Visibility="{x:Bind IsNotDeleted, Mode=OneWay}" />
@@ -489,7 +511,7 @@
                 <!-- ========================================================================= -->
                 <!-- VIEW 2: NETWORK INTERFACES MONITOR                                       -->
                 <!-- ========================================================================= -->
-                <Grid x:Name="NetworkInterfacesView" Visibility="Collapsed" Padding="24,16,24,16" RowSpacing="16">
+                <Grid x:Name="NetworkInterfacesView" Grid.Row="1" Visibility="Collapsed" Padding="24,16,24,16" RowSpacing="16">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
@@ -607,7 +629,7 @@
                 <!-- ========================================================================= -->
                 <!-- VIEW 3: SETTINGS VIEW (FULL PAGE TAB)                                     -->
                 <!-- ========================================================================= -->
-                <ScrollViewer x:Name="SettingsView" Visibility="Collapsed" Padding="24,16,24,24">
+                <ScrollViewer x:Name="SettingsView" Grid.Row="1" Visibility="Collapsed" Padding="24,16,24,24">
                     <StackPanel MaxWidth="800" HorizontalAlignment="Left" Spacing="18">
                         <!-- Page Header -->
                         <StackPanel Spacing="4">
@@ -981,6 +1003,67 @@
                                     AutomationProperties.AutomationId="TglMinimizeToTray"
                                     Header="{x:Bind ViewModel.L.ToggleMinimizeToTray, Mode=OneWay}"
                                     IsOn="{x:Bind ViewModel.MinimizeToTrayOnClose, Mode=TwoWay}" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Updates Card -->
+                        <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="18,14,18,14">
+                            <StackPanel Spacing="14">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xE895;" FontSize="15" Foreground="{ThemeResource BrandAccentBrush}" VerticalAlignment="Center" />
+                                    <TextBlock Text="{x:Bind ViewModel.L.CardUpdatesTitle, Mode=OneWay}" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                                </StackPanel>
+
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <TextBlock Text="{x:Bind ViewModel.L.CurrentVersionLabel, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                    <Border Background="{ThemeResource BrandSoftFillBrush}" BorderBrush="{ThemeResource BrandSoftBorderBrush}" BorderThickness="1" CornerRadius="4" Padding="8,2" VerticalAlignment="Center">
+                                        <TextBlock Text="{x:Bind ViewModel.AppVersionBadge, Mode=OneWay}" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                                    </Border>
+                                </StackPanel>
+
+                                <ToggleSwitch
+                                    AutomationProperties.AutomationId="TglAutoCheckUpdates"
+                                    Header="{x:Bind ViewModel.L.ToggleAutoCheckUpdates, Mode=OneWay}"
+                                    IsOn="{x:Bind ViewModel.AutoCheckUpdates, Mode=TwoWay}" />
+
+                                <StackPanel Orientation="Horizontal" Spacing="10">
+                                    <Button
+                                        AutomationProperties.AutomationId="BtnCheckUpdates"
+                                        Click="OnCheckForUpdatesClick"
+                                        IsEnabled="{x:Bind ViewModel.CanCheckUpdates, Mode=OneWay}"
+                                        Padding="14,8">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <FontIcon Glyph="&#xE72C;" FontSize="14" />
+                                            <TextBlock Text="{x:Bind ViewModel.L.BtnCheckUpdates, Mode=OneWay}" />
+                                        </StackPanel>
+                                    </Button>
+
+                                    <Button
+                                        AutomationProperties.AutomationId="BtnUpdateNow"
+                                        Style="{StaticResource AccentButtonStyle}"
+                                        Click="OnInstallUpdateClick"
+                                        Visibility="{x:Bind ViewModel.HasPendingUpdate, Mode=OneWay}"
+                                        IsEnabled="{x:Bind ViewModel.CanCheckUpdates, Mode=OneWay}"
+                                        Padding="16,8">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <FontIcon Glyph="&#xE896;" FontSize="14" />
+                                            <TextBlock Text="{x:Bind ViewModel.L.BtnUpdateNow, Mode=OneWay}" />
+                                        </StackPanel>
+                                    </Button>
+                                </StackPanel>
+
+                                <ProgressBar
+                                    Value="{x:Bind ViewModel.UpdateDownloadProgress, Mode=OneWay}"
+                                    Minimum="0"
+                                    Maximum="100"
+                                    Height="4"
+                                    Visibility="{x:Bind ViewModel.IsDownloadingUpdate, Mode=OneWay}" />
+
+                                <TextBlock
+                                    Text="{x:Bind ViewModel.UpdateStatusText, Mode=OneWay}"
+                                    FontSize="11"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
 

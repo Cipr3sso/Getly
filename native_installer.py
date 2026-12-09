@@ -23,8 +23,23 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import zipfile
 
+def _resolve_app_version(default: str = "1.1.0") -> str:
+    for candidate in (
+        Path(__file__).resolve().parent / "VERSION",
+        Path(sys.executable).resolve().parent / "VERSION",
+    ):
+        try:
+            if candidate.is_file():
+                val = candidate.read_text(encoding="utf-8").strip()
+                if val:
+                    return val
+        except OSError:
+            pass
+    return default
+
+
 APP_NAME = "Getly"
-APP_VERSION = "1.0.0"
+APP_VERSION = _resolve_app_version()
 APP_PUBLISHER = "Getly Open Source"
 APP_URL = "https://github.com/Cipr3sso/Getly"
 LEGACY_INNO_UNINST_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{9F82C10E-63A5-47B2-B67F-301C02D157A3}_is1"

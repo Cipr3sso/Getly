@@ -215,6 +215,44 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty]
     private bool _warnOnTorrentWithoutVpn = true;
 
+    [ObservableProperty]
+    private bool _autoCheckUpdates = true;
+
+    public UpdateService UpdateService { get; } = new();
+
+    public string AppVersion => UpdateService.CurrentVersion;
+    public string AppVersionBadge => $"v{AppVersion}";
+
+    private Velopack.UpdateInfo? _pendingUpdateInfo;
+
+    [ObservableProperty]
+    private bool _isUpdateBannerOpen;
+
+    [ObservableProperty]
+    private string _updateBannerTitle = string.Empty;
+
+    [ObservableProperty]
+    private string _updateBannerMessage = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanCheckUpdates))]
+    private bool _isCheckingUpdates;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanCheckUpdates))]
+    private bool _isDownloadingUpdate;
+
+    [ObservableProperty]
+    private int _updateDownloadProgress;
+
+    [ObservableProperty]
+    private string _updateStatusText = string.Empty;
+
+    [ObservableProperty]
+    private bool _hasPendingUpdate;
+
+    public bool CanCheckUpdates => !IsCheckingUpdates && !IsDownloadingUpdate;
+
     public Func<string, Task<bool>>? ConfirmTorrentWithoutVpnPromptAsync;
 
     public bool HasActiveVpn => NetworkAdapters.Any(a => a.IsVpn && a.IsUp && a.IsEnabled);
@@ -236,6 +274,9 @@ public partial class MainViewModel : ObservableObject
         }
 
         LoadSettings();
+        UpdateStatusText = UpdateService.IsInstalledViaVelopack
+            ? string.Empty
+            : L.UpdateDevModeNote;
 
         _ipcClient.OnConnected += () =>
         {
@@ -1046,6 +1087,220 @@ public partial class MainViewModel : ObservableObject
     }
 
     [RelayCommand]
+    private async Task RedownloadTaskAsync(TaskItemViewModel? task)
+    {
+        var target = task ?? SelectedTask;
+        if (target is null) return;
+        try
+        {
+            await _ipcClient.RedownloadTaskAsync(target.TaskId);
+            target.Status = "PENDING";
+            target.DownloadedBytes = 0;
+            target.Progress = 0;
+            target.ProgressPercentageFormatted = "0%";
+            target.ProgressRatio = 0;
+            target.SpeedBps = 0;
+            target.SpeedFormatted = "0 B/s";
+            target.DownloadedFormatted = TaskItemViewModel.FormatSize(0, target.TotalSize);
+            target.IsActive = false;
+            target.IsPaused = false;
+            target.IsCompleted = false;
+            target.IsError = false;
+            target.IsIntegrityError = false;
+            target.ErrorMessage = null;
+            target.ErrorToolTip = string.Empty;
+            target.StatusDisplay = L.IsEnglish ? "Waiting" : "In attesa";
+            target.StatusColor = "#60CDFF";
+            target.StatusIconGlyph = "\uE823";
+            ApplyFilters();
+            StatusMessage = L.IsEnglish
+                ? $"Redownloading '{target.Filename}'..."
+                : $"Riscaricamento avviato per '{target.Filename}'...";
+            TaskNotificationTriggered?.Invoke(target);
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = L.IsEnglish ? $"Redownload error: {ex.Message}" : $"Errore riscaricamento: {ex.Message}";
+        }
+    }
+
+    public async Task<IntegrityCheckResultDto?> VerifyTaskIntegrityAsync(TaskItemViewModel? task)
+    {
+        var target = task ?? SelectedTask;
+        if (target is null) return null;
+        try
+        {
+            StatusMessage = L.IsEnglish
+                ? $"Verifying integrity of '{target.Filename}'..."
+                : $"Verifica integrità di '{target.Filename}'...";
+            var res = await _ipcClient.VerifyTaskIntegrityAsync(target.TaskId);
+            if (res is not null)
+            {
+                if (!res.Ok)
+                {
+                    var fresh = await _ipcClient.GetTaskAsync(target.TaskId);
+                    if (fresh is not null)
+                    {
+                        RunOnUI(() =>
+                        {
+                            target.UpdateFrom(fresh);
+                            ApplyFilters();
+                        });
+                    }
+                }
+                StatusMessage = res.Ok
+                    ? (L.IsEnglish ? $"Integrity OK: {target.Filename}" : $"Integrità valida: {target.Filename}")
+                    : (L.IsEnglish ? $"Integrity failed: {res.Message}" : $"Integrità non valida: {res.Message}");
+            }
+            return res;
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = L.IsEnglish ? $"Integrity check error: {ex.Message}" : $"Errore verifica integrità: {ex.Message}";
+            return null;
+        }
+    }
+
+    public async Task CheckForUpdatesAsync(bool silent = false)
+    {
+        if (IsCheckingUpdates || IsDownloadingUpdate) return;
+        RunOnUI(() =>
+        {
+            IsCheckingUpdates = true;
+            UpdateStatusText = L.UpdateChecking;
+        });
+
+        try
+        {
+            var outcome = await UpdateService.CheckForUpdatesAsync();
+            RunOnUI(() =>
+            {
+                switch (outcome.Status)
+                {
+                    case UpdateCheckStatus.NotInstalled:
+                        _pendingUpdateInfo = null;
+                        HasPendingUpdate = false;
+                        UpdateStatusText = L.UpdateDevModeNote;
+                        if (!silent)
+                        {
+                            StatusMessage = L.UpdateDevModeNote;
+                        }
+                        break;
+
+                    case UpdateCheckStatus.UpToDate:
+                        _pendingUpdateInfo = null;
+                        HasPendingUpdate = false;
+                        IsUpdateBannerOpen = false;
+                        UpdateStatusText = L.UpdateUpToDate;
+                        if (!silent)
+                        {
+                            StatusMessage = L.UpdateUpToDate;
+                        }
+                        break;
+
+                    case UpdateCheckStatus.UpdateAvailable:
+                        _pendingUpdateInfo = outcome.UpdateInfo;
+                        HasPendingUpdate = outcome.UpdateInfo is not null;
+                        string verLabel = string.IsNullOrWhiteSpace(outcome.TargetVersion)
+                            ? ""
+                            : $"v{outcome.TargetVersion}";
+                        UpdateBannerTitle = string.IsNullOrEmpty(verLabel)
+                            ? L.UpdateAvailableTitle
+                            : $"{L.UpdateAvailableTitle}: Getly {verLabel}";
+                        UpdateBannerMessage = L.IsEnglish
+                            ? $"A new version ({verLabel}) is ready to download and install."
+                            : $"È disponibile una nuova versione ({verLabel}) pronta per il download.";
+                        UpdateStatusText = UpdateBannerTitle;
+                        IsUpdateBannerOpen = true;
+                        StatusMessage = UpdateBannerTitle;
+                        break;
+
+                    case UpdateCheckStatus.Error:
+                        UpdateStatusText = L.IsEnglish
+                            ? $"Update check error: {outcome.ErrorMessage}"
+                            : $"Errore controllo aggiornamenti: {outcome.ErrorMessage}";
+                        if (!silent)
+                        {
+                            StatusMessage = UpdateStatusText;
+                        }
+                        break;
+                }
+            });
+        }
+        finally
+        {
+            RunOnUI(() => IsCheckingUpdates = false);
+        }
+    }
+
+    public async Task DownloadAndApplyUpdateAsync(Action? onBeforeRestart = null)
+    {
+        var pending = _pendingUpdateInfo;
+        if (pending is null || IsDownloadingUpdate) return;
+
+        RunOnUI(() =>
+        {
+            IsDownloadingUpdate = true;
+            UpdateDownloadProgress = 0;
+            UpdateStatusText = L.UpdateDownloading;
+            StatusMessage = L.UpdateDownloading;
+        });
+
+        try
+        {
+            await UpdateService.DownloadUpdatesAsync(pending, progress =>
+            {
+                RunOnUI(() =>
+                {
+                    UpdateDownloadProgress = progress;
+                    UpdateStatusText = $"{L.UpdateDownloading} ({progress}%)";
+                    UpdateBannerMessage = UpdateStatusText;
+                });
+            });
+
+            await PrepareForUpdateShutdownAsync();
+            onBeforeRestart?.Invoke();
+            UpdateService.ApplyUpdatesAndRestart(pending);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("Update", "DownloadAndApplyUpdateAsync failed", ex);
+            RunOnUI(() =>
+            {
+                UpdateStatusText = L.IsEnglish
+                    ? $"Update failed: {ex.Message}"
+                    : $"Aggiornamento fallito: {ex.Message}";
+                StatusMessage = UpdateStatusText;
+            });
+        }
+        finally
+        {
+            RunOnUI(() => IsDownloadingUpdate = false);
+        }
+    }
+
+    private async Task PrepareForUpdateShutdownAsync()
+    {
+        try
+        {
+            if (_ipcClient.IsConnected)
+            {
+                await PauseAllTasksAsync();
+                await Task.Delay(350);
+            }
+        }
+        catch { }
+
+        try { await _ipcClient.DisposeAsync(); } catch { }
+
+        try
+        {
+            await _supervisor.StopEngineAsync(3000);
+        }
+        catch { }
+    }
+
+    [RelayCommand]
     private async Task DeleteTaskAsync(TaskItemViewModel? task)
     {
         var target = task ?? SelectedTask;
@@ -1293,6 +1548,7 @@ public partial class MainViewModel : ObservableObject
                     AutoCategorize = settings.AutoCategorize;
                     VpnShieldActive = settings.VpnShieldActive;
                     WarnOnTorrentWithoutVpn = settings.WarnOnTorrentWithoutVpn;
+                    AutoCheckUpdates = settings.AutoCheckUpdates;
                     AutostartEnabled = settings.AutostartEnabled;
                     EnableFloatingWindow = settings.EnableFloatingWindow;
                     MinimizeToTrayOnClose = settings.MinimizeToTrayOnClose;
@@ -1327,6 +1583,7 @@ public partial class MainViewModel : ObservableObject
                 AutoCategorize = AutoCategorize,
                 VpnShieldActive = VpnShieldActive,
                 WarnOnTorrentWithoutVpn = WarnOnTorrentWithoutVpn,
+                AutoCheckUpdates = AutoCheckUpdates,
                 AutostartEnabled = AutostartEnabled,
                 EnableFloatingWindow = EnableFloatingWindow,
                 MinimizeToTrayOnClose = MinimizeToTrayOnClose,
@@ -1400,6 +1657,7 @@ public class GetlySettingsModel
     public bool AutoCategorize { get; set; } = true;
     public bool VpnShieldActive { get; set; } = true;
     public bool WarnOnTorrentWithoutVpn { get; set; } = true;
+    public bool AutoCheckUpdates { get; set; } = true;
     public bool AutostartEnabled { get; set; } = false;
     public bool EnableFloatingWindow { get; set; } = true;
     public bool MinimizeToTrayOnClose { get; set; } = true;

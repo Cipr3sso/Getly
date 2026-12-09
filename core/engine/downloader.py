@@ -244,7 +244,12 @@ class DownloadEngine:
         if self.state_store and self.task_id:
             try:
                 loaded = self.state_store.load_chunks(self.task_id)
-                if loaded and sum(c.size for c in loaded) == self.info.total_size:
+                if (
+                    loaded
+                    and sum(c.size for c in loaded) == self.info.total_size
+                    and filepath.exists()
+                    and filepath.stat().st_size > 0
+                ):
                     existing_chunks = loaded
                     logger.info("Resuming %d existing chunks for task %s", len(existing_chunks), self.task_id)
             except Exception as exc:
@@ -484,9 +489,13 @@ class DownloadEngine:
                         return False
 
                     cl = resp.headers.get("Content-Length")
-                    if cl and cl.isdigit() and (not self.info or self.info.total_size <= 0):
+                    cl_val = int(cl) if (cl and cl.isdigit()) else 0
+                    if cl_val > 0 and (resp.status == 200 or not self.info or self.info.total_size <= 0):
                         if self.info:
-                            self.info.total_size = int(cl)
+                            self.info.total_size = cl_val
+                    expected_total = cl_val if (resp.status == 200 and cl_val > 0) else (
+                        self.info.total_size if self.info and self.info.total_size > 0 else cl_val
+                    )
 
                     # Guard: verify we didn't receive an HTML page when expecting binary/media/archive
                     ctype = (resp.headers.get("Content-Type") or "").lower()
@@ -510,11 +519,14 @@ class DownloadEngine:
                         await self.storage.write(offset, block)
                         offset += len(block)
                         self._on_bytes_received(len(block), primary_adapter)
-                        total = (self.info.total_size if self.info else 0) or offset
+                        total = expected_total or (self.info.total_size if self.info else 0) or offset
                         self._emit_single_stream_progress(offset, total)
 
+                    if self._is_cancelled:
+                        return False
+
                     if offset > 0:
-                        total = (self.info.total_size if self.info else 0) or offset
+                        total = expected_total or (self.info.total_size if self.info else 0) or offset
                         self._emit_single_stream_progress(offset, total, force=True)
 
                     if offset == 0:
@@ -522,7 +534,23 @@ class DownloadEngine:
                         logger.warning("Single-stream download received 0 bytes for %s", self.url)
                         return False
 
-                    if self.info and (self.info.total_size <= 0 or self.info.total_size < offset):
+                    if expected_total > 0 and offset < expected_total:
+                        self.error_message = f"Download incompleto ({offset:,} / {expected_total:,} byte ricevuti)"
+                        logger.error("Single-stream download truncated for %s: %s", filepath.name, self.error_message)
+                        return False
+
+                    if hasattr(self.storage, "flush"):
+                        await self.storage.flush()
+                    if self.storage and getattr(self.storage, "total_size", 0) > offset and getattr(self.storage, "_file", None):
+                        try:
+                            if not self.storage._file.closed:
+                                self.storage._file.truncate(offset)
+                                self.storage._file.flush()
+                                self.storage.total_size = offset
+                        except OSError as exc:
+                            logger.debug("Could not truncate trailing padding for %s: %s", filepath.name, exc)
+
+                    if self.info and (self.info.total_size <= 0 or self.info.total_size != offset):
                         self.info.total_size = offset
 
             return True
@@ -574,9 +602,13 @@ class DownloadEngine:
 
                     if curl_resp.status_code in (200, 206):
                         cl = curl_resp.headers.get("content-length")
-                        if cl and cl.isdigit() and (not self.info or self.info.total_size <= 0):
+                        cl_val = int(cl) if (cl and cl.isdigit()) else 0
+                        if cl_val > 0 and (curl_resp.status_code == 200 or not self.info or self.info.total_size <= 0):
                             if self.info:
-                                self.info.total_size = int(cl)
+                                self.info.total_size = cl_val
+                        expected_total = cl_val if (curl_resp.status_code == 200 and cl_val > 0) else (
+                            self.info.total_size if self.info and self.info.total_size > 0 else cl_val
+                        )
 
                         # Guard: verify we didn't receive an HTML page when expecting binary/media/archive
                         ctype = (curl_resp.headers.get("content-type") or "").lower()
@@ -600,22 +632,39 @@ class DownloadEngine:
                                 await self.storage.write(offset, chunk_bytes)
                                 offset += len(chunk_bytes)
                                 self._on_bytes_received(len(chunk_bytes), primary_adapter)
-                                total = (self.info.total_size if self.info else 0) or offset
+                                total = expected_total or (self.info.total_size if self.info else 0) or offset
                                 self._emit_single_stream_progress(offset, total)
 
+                        if self._is_cancelled:
+                            return False
+
                         if offset > 0:
-                            total = (self.info.total_size if self.info else 0) or offset
+                            total = expected_total or (self.info.total_size if self.info else 0) or offset
                             self._emit_single_stream_progress(offset, total, force=True)
 
                         if offset == 0:
                             self.error_message = "Risorsa vuota (0 byte ricevuti)"
                             return False
 
-                        if self.info and (self.info.total_size <= 0 or self.info.total_size < offset):
-                            self.info.total_size = offset
+                        if expected_total > 0 and offset < expected_total:
+                            self.error_message = f"Download incompleto ({offset:,} / {expected_total:,} byte ricevuti)"
+                            logger.error("curl_cffi single-stream download truncated for %s: %s", filepath.name, self.error_message)
+                            return False
 
                         if hasattr(self.storage, "flush"):
                             await self.storage.flush()
+                        if self.storage and getattr(self.storage, "total_size", 0) > offset and getattr(self.storage, "_file", None):
+                            try:
+                                if not self.storage._file.closed:
+                                    self.storage._file.truncate(offset)
+                                    self.storage._file.flush()
+                                    self.storage.total_size = offset
+                            except OSError as exc:
+                                logger.debug("Could not truncate trailing padding for %s: %s", filepath.name, exc)
+
+                        if self.info and (self.info.total_size <= 0 or self.info.total_size != offset):
+                            self.info.total_size = offset
+
                         logger.info("Successfully completed single-stream download via curl_cffi for %s (%d bytes)", filepath.name, offset)
                         return True
                     return False

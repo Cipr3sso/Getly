@@ -218,6 +218,7 @@ class RemoteResourceInfo:
     last_modified: Optional[str] = None
     filename: str = "downloaded_file"
     content_type: Optional[str] = None
+    content_md5: Optional[str] = None
 
 
 class ResourceProbe:
@@ -275,6 +276,7 @@ class ResourceProbe:
         etag = None
         last_modified = None
         content_type = None
+        content_md5 = None
         filename = cls._extract_filename_from_url(url)
         supports_ranges = False
         total_size = known_total_size if known_total_size > 0 else 0
@@ -317,6 +319,7 @@ class ResourceProbe:
                             last_modified=headers_map.get("last-modified"),
                             filename=c_filename or filename or "downloaded_file",
                             content_type=headers_map.get("content-type"),
+                            content_md5=headers_map.get("content-md5"),
                         )
                     elif status == 403 and known_total_size > 0:
                         logger.info("curl_cffi challenged (403), using verified browser dimension (%d bytes)", known_total_size)
@@ -365,6 +368,7 @@ class ResourceProbe:
                     etag = resp.headers.get("ETag")
                     last_modified = resp.headers.get("Last-Modified")
                     content_type = resp.headers.get("Content-Type")
+                    content_md5 = resp.headers.get("Content-MD5")
 
                     # Extract Content-Length
                     cl = resp.headers.get("Content-Length")
@@ -443,6 +447,10 @@ class ResourceProbe:
                             etag = resp.headers.get("ETag")
                         if not last_modified:
                             last_modified = resp.headers.get("Last-Modified")
+                        if not content_type:
+                            content_type = resp.headers.get("Content-Type")
+                        if not content_md5:
+                            content_md5 = resp.headers.get("Content-MD5")
 
                         cd = resp.headers.get("Content-Disposition")
                         if cd:
@@ -463,6 +471,10 @@ class ResourceProbe:
                             etag = resp.headers.get("ETag")
                         if not last_modified:
                             last_modified = resp.headers.get("Last-Modified")
+                        if not content_type:
+                            content_type = resp.headers.get("Content-Type")
+                        if not content_md5:
+                            content_md5 = resp.headers.get("Content-MD5")
                         cd = resp.headers.get("Content-Disposition")
                         if cd:
                             parsed_name = cls._parse_content_disposition(cd)
@@ -497,6 +509,10 @@ class ResourceProbe:
                                     etag = plain_resp.headers.get("ETag")
                                 if not last_modified:
                                     last_modified = plain_resp.headers.get("Last-Modified")
+                                if not content_type:
+                                    content_type = plain_resp.headers.get("Content-Type")
+                                if not content_md5:
+                                    content_md5 = plain_resp.headers.get("Content-MD5")
                                 cd = plain_resp.headers.get("Content-Disposition")
                                 if cd:
                                     parsed_name = cls._parse_content_disposition(cd)
@@ -585,6 +601,7 @@ class ResourceProbe:
             last_modified=last_modified,
             filename=filename,
             content_type=content_type,
+            content_md5=content_md5,
         )
 
     @staticmethod

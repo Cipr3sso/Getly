@@ -354,6 +354,22 @@ public sealed partial class IpcClient : IAsyncDisposable, IDisposable
         await InvokeAsync("task.resume", new JsonObject { ["task_id"] = taskId }, cancellationToken: cancellationToken);
     }
 
+    public async Task RedownloadTaskAsync(string taskId, CancellationToken cancellationToken = default)
+    {
+        await InvokeAsync("task.redownload", new JsonObject { ["task_id"] = taskId }, cancellationToken: cancellationToken);
+    }
+
+    public async Task<IntegrityCheckResultDto?> VerifyTaskIntegrityAsync(string taskId, CancellationToken cancellationToken = default)
+    {
+        var result = await InvokeAsync(
+            "task.verify_integrity",
+            new JsonObject { ["task_id"] = taskId },
+            timeoutMs: 60000,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (result.ValueKind == JsonValueKind.Null) return null;
+        return JsonSerializer.Deserialize(result.GetRawText(), AppJsonContext.Default.IntegrityCheckResultDto);
+    }
+
     public async Task DownloadNowAsync(string taskId, bool pauseOthers = true, CancellationToken cancellationToken = default)
     {
         await InvokeAsync("task.download_now", new JsonObject { ["task_id"] = taskId, ["pause_others"] = pauseOthers }, cancellationToken: cancellationToken);
