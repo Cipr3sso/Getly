@@ -1,12 +1,15 @@
 import asyncio
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+import logging
 import os
+import random
 import re
 import socket
 import urllib.parse
 from dataclasses import dataclass
 from typing import Optional, Any
 import aiohttp
-import logging
 
 try:
     from curl_cffi.requests import AsyncSession as CurlAsyncSession
@@ -19,6 +22,8 @@ logger = logging.getLogger(__name__)
 DYNAMIC_HOSTER_DOMAINS = (
     "fuckingfast.co",
     "datanodes.to",
+    "filekeeper.net",
+    "filekeeper.com",
     "gofile.io",
     "pixeldrain.com",
     "mediafire.com",
@@ -27,6 +32,15 @@ DYNAMIC_HOSTER_DOMAINS = (
     "krakenfiles.com",
 )
 
+FILEKEEPER_CANONICAL_HOSTS = (
+    "filekeeper.net",
+    "www.filekeeper.net",
+    "filekeeper.com",
+    "www.filekeeper.com",
+)
+
+FILEKEEPER_RESERVED_PATHS = {"d", "dl", "files", "cgi-bin", "static", "assets"}
+
 
 def is_ephemeral_cdn_url(url: Optional[str]) -> bool:
     """Returns True if URL points to a temporary/tokenized CDN download path (e.g. dl.fuckingfast.co/dl/...)."""
@@ -34,28 +48,49 @@ def is_ephemeral_cdn_url(url: Optional[str]) -> bool:
         return False
     try:
         parsed = urllib.parse.urlparse(url.strip().lower())
-        netloc = parsed.netloc
+        netloc = parsed.netloc.split(":")[0]
         path = parsed.path
         if netloc.startswith("dl.") and any(d in netloc for d in DYNAMIC_HOSTER_DOMAINS):
             return True
         if "/dl/" in path and any(d in netloc for d in DYNAMIC_HOSTER_DOMAINS):
+            return True
+        if (netloc.endswith(".filekeeper.net") or netloc.endswith(".filekeeper.com")) and netloc not in FILEKEEPER_CANONICAL_HOSTS:
+            return True
+        if netloc in FILEKEEPER_CANONICAL_HOSTS and (path.startswith("/d/") or path.startswith("/dl/")):
             return True
     except Exception:
         pass
     return False
 
 
+def is_filekeeper_page_url(url: Optional[str]) -> bool:
+    """Returns True when URL is a canonical FileKeeper landing page (e.g. filekeeper.net/<id>/<filename>)."""
+    if not url or not isinstance(url, str):
+        return False
+    try:
+        parsed = urllib.parse.urlparse(url.strip())
+        netloc = parsed.netloc.lower().split(":")[0]
+        if netloc not in FILEKEEPER_CANONICAL_HOSTS:
+            return False
+        parts = [p for p in parsed.path.strip("/").split("/") if p]
+        if not parts:
+            return False
+        return parts[0].lower() not in FILEKEEPER_RESERVED_PATHS
+    except Exception:
+        return False
+
+
 def is_dynamic_hoster_url(url: Optional[str]) -> bool:
     """
-    Returns True when URL is a permanent hoster page link (e.g. fuckingfast.co/<id>)
-    that resolves to a short-lived CDN download URL at runtime, excluding already-resolved /dl/ CDN links.
+    Returns True when URL is a permanent hoster page link (e.g. fuckingfast.co/<id> or filekeeper.net/<id>/...)
+    that resolves to a short-lived CDN download URL at runtime, excluding already-resolved CDN links.
     """
     if not url or not isinstance(url, str):
         return False
     if is_ephemeral_cdn_url(url):
         return False
     try:
-        netloc = urllib.parse.urlparse(url.strip().lower()).netloc
+        netloc = urllib.parse.urlparse(url.strip().lower()).netloc.split(":")[0]
         return any(netloc == d or netloc.endswith(f".{d}") for d in DYNAMIC_HOSTER_DOMAINS)
     except Exception:
         return False
@@ -295,7 +330,7 @@ class ResourceProbe:
                 logger.debug("curl_cffi TLS impersonation probe error: %s", exc)
             return None
 
-        # Resolve known hosters (e.g. fuckingfast.co/<id>, skipping already-resolved dl.fuckingfast.co/dl/ CDN links)
+        # Resolve known hosters (e.g. fuckingfast.co/<id>, filekeeper.net/<id>/<filename>)
         parsed_probe = urllib.parse.urlparse(url)
         if (
             parsed_probe.netloc.lower() in ("fuckingfast.co", "www.fuckingfast.co")
@@ -305,6 +340,15 @@ class ResourceProbe:
             if resolved_ff:
                 resolved_url = resolved_ff
                 url = resolved_ff
+        elif is_filekeeper_page_url(url):
+            resolved_fk = await cls._resolve_filekeeper_stream(session, url)
+            if resolved_fk:
+                if not referer:
+                    referer = urllib.parse.urlunparse(
+                        (parsed_probe.scheme, parsed_probe.netloc, parsed_probe.path, "", parsed_probe.query, "")
+                    )
+                resolved_url = resolved_fk
+                url = resolved_fk
 
         # 1. Try HEAD request first with realistic browser headers, dynamic/custom Referer and Cookies
         head_headers = get_browser_headers(
@@ -340,7 +384,7 @@ class ResourceProbe:
                             filename = parsed_name
                     elif resolved_url != url:
                         alt_name = cls._extract_filename_from_url(resolved_url)
-                        if alt_name and alt_name != "downloaded_file":
+                        if cls._should_replace_filename(filename, alt_name):
                             filename = alt_name
                 else:
                     head_failed = True
@@ -407,7 +451,7 @@ class ResourceProbe:
                                 filename = parsed_name
                         elif resolved_url != url:
                             alt_name = cls._extract_filename_from_url(resolved_url)
-                            if alt_name and alt_name != "downloaded_file":
+                            if cls._should_replace_filename(filename, alt_name):
                                 filename = alt_name
                     elif resp.status == 200:
                         # Server returned entire content: ranges NOT supported
@@ -426,7 +470,7 @@ class ResourceProbe:
                                 filename = parsed_name
                         elif resolved_url != url:
                             alt_name = cls._extract_filename_from_url(resolved_url)
-                            if alt_name and alt_name != "downloaded_file":
+                            if cls._should_replace_filename(filename, alt_name):
                                 filename = alt_name
                     elif resp.status in (403, 405, 416):
                         logger.debug(
@@ -460,7 +504,7 @@ class ResourceProbe:
                                         filename = parsed_name
                                 elif resolved_url != url:
                                     alt_name = cls._extract_filename_from_url(resolved_url)
-                                    if alt_name and alt_name != "downloaded_file":
+                                    if cls._should_replace_filename(filename, alt_name):
                                         filename = alt_name
                             else:
                                 if plain_resp.status in (401, 403, 405):
@@ -556,6 +600,135 @@ class ResourceProbe:
             return fn_match.group(1).strip("\"'")
 
         return None
+
+    @staticmethod
+    def _should_replace_filename(current_name: str, candidate_name: Optional[str]) -> bool:
+        """Prevents tokenized redirect paths without extensions from overwriting a valid filename."""
+        if not candidate_name or candidate_name == "downloaded_file":
+            return False
+        if not current_name or current_name == "downloaded_file":
+            return True
+        if "." not in current_name and "." in candidate_name:
+            return True
+        return "." in candidate_name and "." in current_name
+
+    @staticmethod
+    def _parse_retry_after(value: Optional[str]) -> Optional[float]:
+        """Parses HTTP Retry-After header (numeric seconds or HTTP-date), clamped to [0.5, 60.0]."""
+        if not value:
+            return None
+        val = value.strip()
+        try:
+            return max(0.5, min(float(val), 60.0))
+        except ValueError:
+            pass
+        try:
+            dt = parsedate_to_datetime(val)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            delta = (dt - datetime.now(timezone.utc)).total_seconds()
+            return max(0.5, min(delta, 60.0))
+        except Exception:
+            return None
+
+    @classmethod
+    async def _resolve_filekeeper_stream(cls, session: aiohttp.ClientSession, url: str) -> str:
+        """Resolves FileKeeper landing page links to direct CDN stream URLs via op=download2 POST."""
+        parsed = urllib.parse.urlparse(url.strip())
+        parts = [p for p in parsed.path.strip("/").split("/") if p]
+        if not parts:
+            raise ProbeError(f"FileKeeper: URL non valido per {url}")
+
+        file_id = parts[0]
+        post_url = urllib.parse.urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", parsed.query, ""))
+        form_data = {
+            "op": "download2",
+            "id": file_id,
+            "rand": "",
+            "referer": "",
+            "method_free": "",
+            "down_direct": "1",
+        }
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+            "Referer": post_url,
+            "Origin": f"{parsed.scheme}://{parsed.netloc}",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        }
+
+        delays = [2.0, 4.0, 8.0]
+        last_error: Optional[str] = None
+
+        for attempt in range(4):
+            try:
+                async with session.post(post_url, data=form_data, headers=headers, allow_redirects=False) as resp:
+                    if resp.status in (301, 302, 303, 307, 308):
+                        location = resp.headers.get("Location")
+                        if location:
+                            direct_url = urllib.parse.urljoin(post_url, location)
+                            logger.info("Successfully resolved FileKeeper stream: %s -> %s", url, direct_url)
+                            return direct_url
+
+                    if resp.status == 404:
+                        raise ProbeError(f"FileKeeper: file non trovato (HTTP 404) per {url}")
+
+                    if resp.status == 403 and HAVE_CURL_CFFI:
+                        try:
+                            cf_headers = sanitize_headers_for_impersonation(headers)
+                            async with CurlAsyncSession(impersonate="chrome") as curl_session:
+                                curl_resp = await curl_session.post(
+                                    post_url,
+                                    data=form_data,
+                                    headers=cf_headers,
+                                    allow_redirects=False,
+                                )
+                                if curl_resp.status_code in (301, 302, 303, 307, 308):
+                                    cf_loc = curl_resp.headers.get("Location") or curl_resp.headers.get("location")
+                                    if cf_loc:
+                                        direct_url = urllib.parse.urljoin(post_url, cf_loc)
+                                        logger.info("Resolved FileKeeper stream via curl_cffi: %s -> %s", url, direct_url)
+                                        return direct_url
+                        except Exception as cf_exc:
+                            logger.debug("FileKeeper curl_cffi fallback failed for %s: %s", url, cf_exc)
+
+                    if resp.status == 429 or resp.status >= 500:
+                        last_error = f"FileKeeper rate limit/server HTTP {resp.status} per {url}"
+                        if attempt < 3:
+                            retry_after = cls._parse_retry_after(resp.headers.get("Retry-After")) if resp.status == 429 else None
+                            delay = retry_after if retry_after is not None else (delays[attempt] + random.uniform(0.1, 1.0))
+                            logger.warning(
+                                "FileKeeper HTTP %d on %s. Retrying in %.2fs (attempt %d/4)...",
+                                resp.status,
+                                post_url,
+                                delay,
+                                attempt + 1,
+                            )
+                            await asyncio.sleep(delay)
+                            continue
+                        raise ProbeError(last_error)
+
+                    raise ProbeError(f"FileKeeper: impossibile risolvere il link diretto (HTTP {resp.status}) per {url}")
+
+            except ProbeError:
+                raise
+            except (
+                aiohttp.ClientConnectorError,
+                aiohttp.ClientConnectionError,
+                aiohttp.ClientPayloadError,
+                aiohttp.ServerTimeoutError,
+                asyncio.TimeoutError,
+                ConnectionError,
+                OSError,
+            ) as exc:
+                last_error = f"FileKeeper: errore di rete risolvendo {url}: {exc}"
+                if attempt < 3:
+                    delay = delays[attempt] + random.uniform(0.1, 1.0)
+                    logger.warning("FileKeeper network error on %s (%s). Retrying in %.2fs...", post_url, exc, delay)
+                    await asyncio.sleep(delay)
+                    continue
+                raise ProbeError(last_error) from exc
+
+        raise ProbeError(last_error or f"FileKeeper: impossibile risolvere {url}")
 
     @classmethod
     async def _resolve_fuckingfast_stream(cls, session: aiohttp.ClientSession, url: str) -> Optional[str]:

@@ -11,6 +11,8 @@ logger = logging.getLogger(__name__)
 SENSITIVE_HOST_LIMITS = {
     "proof.ovh.net": 2,
     "ovh.net": 2,
+    "filekeeper.net": 3,
+    "filekeeper.com": 3,
 }
 
 

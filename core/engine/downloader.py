@@ -82,6 +82,8 @@ class DownloadEngine:
         on_info_resolved: Optional[Any] = None,
     ):
         self.url = url
+        self._canonical_url = url
+        self._token_refresh_attempts = 0
         self.destination_dir = Path(destination_dir)
         self.session_pool = session_pool
         self.custom_filename = custom_filename
@@ -180,6 +182,8 @@ class DownloadEngine:
                     logger.info("Resource redirected: %s -> %s", original_url, self.info.url)
                     self.url = self.info.url
                     self.host = HostCoordinator.extract_host(self.url)
+                    if not self.referer and is_dynamic_hoster_url(original_url):
+                        self.referer = original_url.split("#", 1)[0]
                     if (
                         self.task_id
                         and self.state_store
@@ -216,7 +220,7 @@ class DownloadEngine:
         )
         await self.storage.open()
 
-        # 3. Setup Chunk Planner or Single Stream
+        # 3. Setup Chunk Planner or Single Stream (with dynamic hoster token auto-refresh)
         if is_single_conn or not self.info.supports_ranges or self.info.total_size <= 0:
             logger.info(
                 "Executing download in single-stream mode for %s (is_single_conn=%s, ranges=%s, size=%d)",
@@ -225,7 +229,16 @@ class DownloadEngine:
                 self.info.supports_ranges,
                 self.info.total_size,
             )
-            return await self._download_single_stream(primary_session, filepath)
+            single_ok = await self._download_single_stream(primary_session, filepath)
+            if (
+                not single_ok
+                and not self._is_cancelled
+                and is_dynamic_hoster_url(self._canonical_url)
+                and self._token_refresh_attempts < 1
+            ):
+                if await self._refresh_dynamic_token(primary_session):
+                    return await self._download_single_stream(primary_session, filepath)
+            return single_ok
 
         existing_chunks = None
         if self.state_store and self.task_id:
@@ -237,79 +250,106 @@ class DownloadEngine:
             except Exception as exc:
                 logger.debug("Could not load existing chunks for %s: %s", self.task_id, exc)
 
-        self.planner = ChunkPlanner(
-            total_size=self.info.total_size,
-            active_interfaces_count=len(self.session_pool.active_adapters),
-            existing_chunks=existing_chunks,
-        )
-        if self.state_store and self.task_id and not existing_chunks:
-            try:
-                self.state_store.save_chunks(self.task_id, list(self.planner.chunks.values()))
-            except Exception as exc:
-                logger.debug("Could not save initial chunks: %s", exc)
-
-        # 4. Spawn workers distributed across all active network adapters
-        from .worker import ChunkWorker
-        active_adapters = self.session_pool.active_adapters
-        worker_id = 0
-
-        for adapter in active_adapters:
-            session = self.session_pool.get_session_by_name(adapter.name)
-            if not session:
-                continue
-
-            for _ in range(self.workers_per_interface):
-                worker = ChunkWorker(
-                    worker_id=worker_id,
-                    adapter=adapter,
-                    session=session,
-                    url=self.url,
-                    planner=self.planner,
-                    storage=self.storage,
-                    on_bytes_received=self._on_bytes_received,
-                    on_ip_forbidden=self._on_ip_forbidden,
-                    host_coordinator=self.host_coordinator,
-                    cookies=self.cookies,
-                    referer=self.referer,
-                    user_agent=self.user_agent,
-                    custom_headers=self.custom_headers,
-                    speed_limiter=self.speed_limiter,
-                )
-                self.workers.append(worker)
-                self._worker_tasks.append(asyncio.create_task(worker.run()))
-                worker_id += 1
-
-        logger.info(
-            "Launched %d workers across %d network interfaces for %s",
-            len(self.workers),
-            len(active_adapters),
-            filepath.name,
-        )
-
         try:
-            # 5. Wait for all workers to finish their assigned queues
-            await asyncio.gather(*self._worker_tasks, return_exceptions=True)
-            is_complete = self.planner.is_all_completed
-            if is_complete:
-                if self.on_progress:
-                    self.on_progress(self.info.total_size, self.info.total_size, 100.0)
-                logger.info("Download completed successfully: %s (%d bytes)", filepath, self.info.total_size)
-                return True
-            else:
+            while True:
+                self.planner = ChunkPlanner(
+                    total_size=self.info.total_size,
+                    active_interfaces_count=len(self.session_pool.active_adapters),
+                    existing_chunks=existing_chunks,
+                )
+                if self.state_store and self.task_id and not existing_chunks:
+                    try:
+                        self.state_store.save_chunks(self.task_id, list(self.planner.chunks.values()))
+                    except Exception as exc:
+                        logger.debug("Could not save initial chunks: %s", exc)
+
+                if not self.storage or not self.storage.is_open:
+                    self.storage = StorageEngine(
+                        filepath=filepath,
+                        total_size=self.info.total_size,
+                        sparse=True,
+                    )
+                    await self.storage.open()
+
+                # 4. Spawn workers distributed across all active network adapters
+                from .worker import ChunkWorker
+                active_adapters = self.session_pool.active_adapters
+                self.workers = []
+                self._worker_tasks = []
+                worker_id = 0
+
+                for adapter in active_adapters:
+                    session = self.session_pool.get_session_by_name(adapter.name)
+                    if not session:
+                        continue
+
+                    for _ in range(self.workers_per_interface):
+                        worker = ChunkWorker(
+                            worker_id=worker_id,
+                            adapter=adapter,
+                            session=session,
+                            url=self.url,
+                            planner=self.planner,
+                            storage=self.storage,
+                            on_bytes_received=self._on_bytes_received,
+                            on_ip_forbidden=self._on_ip_forbidden,
+                            host_coordinator=self.host_coordinator,
+                            cookies=self.cookies,
+                            referer=self.referer,
+                            user_agent=self.user_agent,
+                            custom_headers=self.custom_headers,
+                            speed_limiter=self.speed_limiter,
+                        )
+                        self.workers.append(worker)
+                        self._worker_tasks.append(asyncio.create_task(worker.run()))
+                        worker_id += 1
+
+                logger.info(
+                    "Launched %d workers across %d network interfaces for %s",
+                    len(self.workers),
+                    len(active_adapters),
+                    filepath.name,
+                )
+
+                # 5. Wait for all workers to finish their assigned queues
+                await asyncio.gather(*self._worker_tasks, return_exceptions=True)
+                if self.planner.is_all_completed:
+                    if self.on_progress:
+                        self.on_progress(self.info.total_size, self.info.total_size, 100.0)
+                    logger.info("Download completed successfully: %s (%d bytes)", filepath, self.info.total_size)
+                    return True
+
                 if self._is_cancelled:
                     return False
+
                 # Collect worker errors if any worker failed
                 for w in self.workers:
                     if getattr(w, "last_error", None):
                         if not self.error_message:
                             self.error_message = w.last_error
                         break
+
+                # Flush storage & persist chunk progress before token refresh / fallback
+                if self.storage and self.storage.is_open:
+                    await self.storage.flush()
+                if self.state_store and self.task_id:
+                    try:
+                        self.state_store.save_chunks(self.task_id, list(self.planner.chunks.values()))
+                    except Exception as exc:
+                        logger.debug("Could not persist chunk state: %s", exc)
+
+                if is_dynamic_hoster_url(self._canonical_url) and self._token_refresh_attempts < 1:
+                    if await self._refresh_dynamic_token(primary_session):
+                        existing_chunks = list(self.planner.chunks.values())
+                        for ch in existing_chunks:
+                            if not ch.is_completed:
+                                ch.failed_attempts = 0
+                        continue
+
                 logger.warning(
                     "Multi-chunk download ended with incomplete chunks for %s. Automatically falling back to single-stream sequential download.",
                     filepath.name,
                 )
-                if self.storage and self.storage.is_open:
-                    await self.storage.flush()
                 single_success = await self._download_single_stream(primary_session, filepath)
                 if not single_success and self._total_downloaded == 0:
                     if not self.error_message:
@@ -323,6 +363,30 @@ class DownloadEngine:
             if self.storage and self.storage.is_open:
                 await self.storage.flush()
                 await self.storage.close()
+
+    async def _refresh_dynamic_token(self, primary_session: aiohttp.ClientSession) -> bool:
+        """Re-resolves a fresh CDN URL from the canonical hoster page after token expiration."""
+        self._token_refresh_attempts += 1
+        logger.info("Dynamic hoster token expired for %s; requesting fresh stream URL...", self._canonical_url)
+        try:
+            fresh_info = await ResourceProbe.probe(
+                primary_session,
+                self._canonical_url,
+                referer=self.referer,
+                cookies=self.cookies,
+                user_agent=self.user_agent,
+                custom_headers=self.custom_headers,
+                known_total_size=self.info.total_size if self.info else self.total_size,
+            )
+            if fresh_info and fresh_info.url:
+                self.url = fresh_info.url
+                self.host = HostCoordinator.extract_host(self.url)
+                self.error_message = None
+                logger.info("Refreshed dynamic hoster stream URL: %s -> %s", self._canonical_url, self.url)
+                return True
+        except Exception as exc:
+            logger.warning("Dynamic hoster token refresh failed for %s: %s", self._canonical_url, exc)
+        return False
 
     def _on_bytes_received(self, byte_count: int, adapter: NetworkAdapter) -> None:
         self._total_downloaded += byte_count

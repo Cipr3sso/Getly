@@ -41,6 +41,8 @@ IGNORED_HOST_KEYWORDS: List[str] = [
 KNOWN_HOSTERS: Set[str] = {
     "fuckingfast.co",
     "datanodes.to",
+    "filekeeper.net",
+    "filekeeper.com",
     "mega.nz",
     "mediafire.com",
     "rapidgator.net",
@@ -104,7 +106,8 @@ async def _decrypt_privatebin_paste(session: aiohttp.ClientSession, url: str) ->
         if not paste_id:
             return None
 
-        api_url = f"{parsed.scheme}://{parsed.netloc}/?{paste_id}"
+        base_path = parsed.path or "/"
+        api_url = f"{parsed.scheme}://{parsed.netloc}{base_path}?{paste_id}"
         headers = {
             "X-Requested-With": "JSONHttpRequest",
             "Accept": "application/json, text/javascript, */*; q=0.01",
@@ -387,7 +390,8 @@ class SiteGrabber:
                     seen_paste_urls: Set[str] = set()
                     results: List[GrabbedResource] = []
                     for u in extracted_urls:
-                        if u in seen_paste_urls:
+                        u = u.rstrip(").,;]")
+                        if not u or u in seen_paste_urls:
                             continue
                         seen_paste_urls.add(u)
                         fn, ext, cat = self._extract_file_info(u, source_tag="paste")
@@ -534,7 +538,8 @@ class SiteGrabber:
                     if decrypted:
                         extracted_urls = re.findall(r"https?://[^\s\"\'<>]+", decrypted)
                         for u in extracted_urls:
-                            if u in seen_resource_urls:
+                            u = u.rstrip(").,;]")
+                            if not u or u in seen_resource_urls:
                                 continue
                             seen_resource_urls.add(u)
                             fn, ext, cat = self._extract_file_info(u, source_tag="paste")
