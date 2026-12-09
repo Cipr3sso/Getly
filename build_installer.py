@@ -336,6 +336,23 @@ def step_4_build_velopack(
     print("=" * 70)
 
     vpk_exe = _find_vpk_executable()
+    prev_stash = DIST_DIR / "_prev_releases"
+    if prev_stash.exists():
+        _safe_rmtree(prev_stash)
+
+    if download_previous and RELEASES_DIR.exists():
+        prev_files = [
+            p for p in RELEASES_DIR.iterdir()
+            if p.is_file() and (
+                (p.name.endswith(".nupkg") and f"-{version}-" not in p.name)
+                or p.name in ("releases.win.json", "RELEASES", "assets.win.json")
+            )
+        ]
+        if prev_files:
+            prev_stash.mkdir(parents=True, exist_ok=True)
+            for pf in prev_files:
+                shutil.copy2(pf, prev_stash / pf.name)
+
     if RELEASES_DIR.exists() and not _safe_rmtree(RELEASES_DIR):
         raise PermissionError(f"Impossibile pulire {RELEASES_DIR}.")
     RELEASES_DIR.mkdir(parents=True, exist_ok=True)
@@ -352,8 +369,42 @@ def step_4_build_velopack(
         ]
         print("Tentativo download release precedente per delta update:\n" + " ".join(dl_cmd))
         dl_res = subprocess.run(dl_cmd, cwd=str(PROJECT_ROOT), check=False)
-        if dl_res.returncode != 0:
-            print("  -> Nessuna release precedente scaricata (prima release o offline): genero pacchetto full.")
+        has_prev_pkg = any(RELEASES_DIR.glob("*-full.nupkg"))
+        if dl_res.returncode != 0 or not has_prev_pkg:
+            gh_exe = shutil.which("gh") or r"C:\Program Files\GitHub CLI\gh.exe"
+            if os.path.exists(gh_exe):
+                gh_dl = [
+                    gh_exe,
+                    "release",
+                    "download",
+                    "--repo",
+                    "Cipr3sso/Getly",
+                    "--pattern",
+                    "*.nupkg",
+                    "--pattern",
+                    "releases.win.json",
+                    "--pattern",
+                    "RELEASES",
+                    "--dir",
+                    str(RELEASES_DIR),
+                    "--clobber",
+                ]
+                print("  -> Fallback download release precedente via gh CLI...")
+                subprocess.run(gh_dl, cwd=str(PROJECT_ROOT), check=False)
+                has_prev_pkg = any(RELEASES_DIR.glob("*-full.nupkg"))
+
+        if not has_prev_pkg and prev_stash.exists():
+            print("  -> Ripristino artefatti release precedente dalla cache locale per delta diff...")
+            for sf in prev_stash.iterdir():
+                if sf.is_file():
+                    shutil.copy2(sf, RELEASES_DIR / sf.name)
+            has_prev_pkg = any(RELEASES_DIR.glob("*-full.nupkg"))
+
+        if not has_prev_pkg:
+            print("  -> Nessuna release precedente disponibile: genero pacchetto full.")
+
+    if prev_stash.exists():
+        _safe_rmtree(prev_stash)
 
     pack_cmd = [
         vpk_exe,
@@ -386,6 +437,7 @@ def step_4_build_velopack(
 
     setup_exe = RELEASES_DIR / "Getly-win-Setup.exe"
     full_nupkg = RELEASES_DIR / f"Getly-{version}-full.nupkg"
+    delta_nupkg = RELEASES_DIR / f"Getly-{version}-delta.nupkg"
     feed_json = RELEASES_DIR / "releases.win.json"
     for required in (setup_exe, full_nupkg, feed_json):
         if not required.is_file():
@@ -393,6 +445,8 @@ def step_4_build_velopack(
 
     print(f"\n[+] Setup Velopack zero-UAC generato: {setup_exe} ({setup_exe.stat().st_size:,} bytes)")
     print(f"[+] Pacchetto completo: {full_nupkg} ({full_nupkg.stat().st_size:,} bytes)")
+    if delta_nupkg.is_file():
+        print(f"[+] Pacchetto delta: {delta_nupkg} ({delta_nupkg.stat().st_size:,} bytes)")
     return setup_exe
 
 

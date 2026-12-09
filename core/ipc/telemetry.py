@@ -95,7 +95,9 @@ class TelemetryDispatcher:
             except Exception as exc:
                 logger.debug("Error checking file status: %s", exc)
             try:
-                if hasattr(self.session_pool, "refresh_adapters"):
+                if hasattr(self.session_pool, "refresh_adapters_async"):
+                    await self.session_pool.refresh_adapters_async()
+                elif hasattr(self.session_pool, "refresh_adapters"):
                     await asyncio.to_thread(self.session_pool.refresh_adapters)
             except Exception as exc:
                 logger.debug("Error refreshing network adapters: %s", exc)

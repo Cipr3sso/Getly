@@ -1377,6 +1377,12 @@ class QueueManager:
                 if not self._is_running:
                     break
 
+                if hasattr(self.session_pool, "refresh_adapters_async"):
+                    try:
+                        await self.session_pool.refresh_adapters_async()
+                    except Exception:
+                        pass
+
                 adapters = InterfaceDetector.get_active_internet_adapters()
                 primary_ip = InterfaceDetector.get_system_primary_ip()
                 has_internet = len(adapters) > 0 and primary_ip is not None

@@ -8,6 +8,7 @@ import aiohttp
 from core.network.models import NetworkAdapter
 from core.network.session_pool import MultiInterfaceSessionPool
 from .probe import (
+    ProbeError,
     ResourceProbe,
     RemoteResourceInfo,
     DEFAULT_HTTP_HEADERS,
@@ -163,15 +164,42 @@ class DownloadEngine:
                     primary_adapter.ip,
                     self.url,
                 )
-                self.info = await ResourceProbe.probe(
-                    primary_session,
-                    self.url,
-                    referer=self.referer,
-                    cookies=self.cookies,
-                    user_agent=self.user_agent,
-                    custom_headers=self.custom_headers,
-                    known_total_size=self.total_size,
-                )
+                try:
+                    self.info = await ResourceProbe.probe(
+                        primary_session,
+                        self.url,
+                        referer=self.referer,
+                        cookies=self.cookies,
+                        user_agent=self.user_agent,
+                        custom_headers=self.custom_headers,
+                        known_total_size=self.total_size,
+                    )
+                except (ProbeError, aiohttp.ClientConnectorError, OSError) as probe_exc:
+                    if hasattr(self.session_pool, "refresh_adapters_async"):
+                        await self.session_pool.refresh_adapters_async()
+                        new_adapter, new_session = self.session_pool.get_primary_adapter_and_session()
+                        if new_adapter.name != primary_adapter.name or new_adapter.ip != primary_adapter.ip:
+                            logger.info(
+                                "Primary adapter changed after probe error (%s [%s] -> %s [%s]); retrying probe...",
+                                primary_adapter.name,
+                                primary_adapter.ip,
+                                new_adapter.name,
+                                new_adapter.ip,
+                            )
+                            primary_adapter, primary_session = new_adapter, new_session
+                            self.info = await ResourceProbe.probe(
+                                primary_session,
+                                self.url,
+                                referer=self.referer,
+                                cookies=self.cookies,
+                                user_agent=self.user_agent,
+                                custom_headers=self.custom_headers,
+                                known_total_size=self.total_size,
+                            )
+                        else:
+                            raise probe_exc
+                    else:
+                        raise
                 if self.info:
                     if self.info.total_size <= 0 and self.total_size > 0:
                         self.info.total_size = self.total_size

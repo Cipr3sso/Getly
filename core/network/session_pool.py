@@ -51,6 +51,7 @@ class MultiInterfaceSessionPool:
         self._session_to_adapter: Dict[int, NetworkAdapter] = {}
         self._round_robin_iter: Optional[itertools.cycle] = None
         self._lock = asyncio.Lock()
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._is_initialized = False
         self.vpn_shield_enabled: bool = vpn_shield_enabled
 
@@ -64,69 +65,128 @@ class MultiInterfaceSessionPool:
         """Returns all detected network adapters in the pool, enabled or disabled."""
         return list(self._adapters)
 
+    def _schedule_session_close(self, session: aiohttp.ClientSession) -> None:
+        if session.closed:
+            return
+        try:
+            running_loop = asyncio.get_running_loop()
+            running_loop.create_task(session.close())
+            return
+        except RuntimeError:
+            pass
+
+        if self._loop and not self._loop.is_closed():
+            try:
+                self._loop.call_soon_threadsafe(self._loop.create_task, session.close())
+            except Exception:
+                pass
+
+    def _apply_detected_adapters(
+        self,
+        detected: List[NetworkAdapter],
+        allow_session_creation: bool,
+    ) -> List[NetworkAdapter]:
+        if not detected:
+            return list(self._adapters)
+
+        has_current_loop = False
+        if allow_session_creation:
+            try:
+                asyncio.get_running_loop()
+                has_current_loop = True
+            except RuntimeError:
+                has_current_loop = False
+
+        old_by_name = {a.name: a for a in self._adapters}
+        new_adapters: List[NetworkAdapter] = []
+        detected_names: set[str] = set()
+        sessions_to_recreate: List[NetworkAdapter] = []
+        sessions_to_close: List[aiohttp.ClientSession] = []
+
+        for ad in detected:
+            detected_names.add(ad.name)
+            if ad.name in old_by_name:
+                old_ad = old_by_name[ad.name]
+                binding_changed = (old_ad.ip != ad.ip) or (old_ad.if_index != ad.if_index)
+                old_ad.ip = ad.ip
+                old_ad.if_index = ad.if_index
+                old_ad.ipv6_if_index = getattr(ad, "ipv6_if_index", old_ad.ipv6_if_index)
+                old_ad.gateway = getattr(ad, "gateway", old_ad.gateway)
+                old_ad.is_up = ad.is_up
+                old_ad.speed_mbps = ad.speed_mbps
+                old_ad.is_primary = getattr(ad, "is_primary", False)
+                old_ad.is_vpn = getattr(ad, "is_vpn", False)
+                new_adapters.append(old_ad)
+
+                if binding_changed and self._is_initialized:
+                    old_sess = self._sessions.pop(ad.name, None)
+                    if old_sess:
+                        self._session_to_adapter.pop(id(old_sess), None)
+                        sessions_to_close.append(old_sess)
+                    sessions_to_recreate.append(old_ad)
+            else:
+                new_adapters.append(ad)
+                if self._is_initialized:
+                    sessions_to_recreate.append(ad)
+
+        if self._is_initialized:
+            for old_name in list(self._sessions.keys()):
+                if old_name != "default" and old_name not in detected_names:
+                    gone_sess = self._sessions.pop(old_name, None)
+                    if gone_sess:
+                        self._session_to_adapter.pop(id(gone_sess), None)
+                        sessions_to_close.append(gone_sess)
+
+        self._adapters = new_adapters
+        self._round_robin_iter = None
+
+        added = [name for name in detected_names if name not in old_by_name]
+        removed = [name for name in old_by_name if name != "default" and name not in detected_names]
+        if added or removed or sessions_to_recreate:
+            active_names = [a.name for a in self.active_adapters]
+            logger.info(
+                "Adapter pool updated: added=%s, removed=%s, active=%s",
+                added,
+                removed,
+                active_names,
+            )
+
+        for sess in sessions_to_close:
+            self._schedule_session_close(sess)
+
+        if has_current_loop:
+            for ad in sessions_to_recreate:
+                new_sess = self.create_session(ad)
+                self._sessions[ad.name] = new_sess
+                self._session_to_adapter[id(new_sess)] = ad
+
+        return list(self._adapters)
+
     def refresh_adapters(self) -> List[NetworkAdapter]:
         """
         Dynamically rescans system network interfaces to detect newly connected adapters (e.g. VPN).
-        Updates internal adapters list while preserving disabled adapters state and session bindings.
-        Only active, usable internet and connected VPN adapters are included in the pool.
+        Safe to invoke either on the event loop or from a worker thread.
         """
         try:
             detected = InterfaceDetector.get_active_internet_adapters()
-            if detected:
-                old_by_name = {a.name: a for a in self._adapters}
-                new_adapters: List[NetworkAdapter] = []
-                detected_names = set()
-                for ad in detected:
-                    detected_names.add(ad.name)
-                    if ad.name in old_by_name:
-                        old_ad = old_by_name[ad.name]
-                        ip_changed = (old_ad.ip != ad.ip)
-                        old_ad.ip = ad.ip
-                        old_ad.is_up = ad.is_up
-                        old_ad.speed_mbps = ad.speed_mbps
-                        old_ad.is_primary = getattr(ad, "is_primary", False)
-                        old_ad.is_vpn = getattr(ad, "is_vpn", False)
-                        new_adapters.append(old_ad)
-
-                        if ip_changed and self._is_initialized:
-                            old_sess = self._sessions.pop(ad.name, None)
-                            if old_sess:
-                                self._session_to_adapter.pop(id(old_sess), None)
-                                if not old_sess.closed:
-                                    try:
-                                        loop = asyncio.get_running_loop()
-                                        loop.create_task(old_sess.close())
-                                    except RuntimeError:
-                                        pass
-                            new_sess = self.create_session(old_ad)
-                            self._sessions[ad.name] = new_sess
-                            self._session_to_adapter[id(new_sess)] = old_ad
-                    else:
-                        new_adapters.append(ad)
-                        if self._is_initialized:
-                            # Immediately instantiate session for newly connected adapter (e.g. NordLynx / WireGuard / OpenVPN)
-                            new_sess = self.create_session(ad)
-                            self._sessions[ad.name] = new_sess
-                            self._session_to_adapter[id(new_sess)] = ad
-
-                # Clean up sessions for adapters that are no longer detected (disconnected)
-                if self._is_initialized:
-                    for old_name in list(self._sessions.keys()):
-                        if old_name != "default" and old_name not in detected_names:
-                            gone_sess = self._sessions.pop(old_name, None)
-                            if gone_sess:
-                                self._session_to_adapter.pop(id(gone_sess), None)
-                                if not gone_sess.closed:
-                                    try:
-                                        loop = asyncio.get_running_loop()
-                                        loop.create_task(gone_sess.close())
-                                    except RuntimeError:
-                                        pass
-
-                self._adapters = new_adapters
-                self._round_robin_iter = None
+            try:
+                asyncio.get_running_loop()
+                has_loop = True
+            except RuntimeError:
+                has_loop = False
+            return self._apply_detected_adapters(detected, allow_session_creation=has_loop)
         except Exception as exc:
-            logger.debug("MultiInterfaceSessionPool.refresh_adapters error: %s", exc)
+            logger.warning("MultiInterfaceSessionPool.refresh_adapters error: %s", exc)
+        return list(self._adapters)
+
+    async def refresh_adapters_async(self) -> List[NetworkAdapter]:
+        """Async adapter rescan: probes OS interfaces off-thread, then updates sessions on event loop."""
+        try:
+            self._loop = asyncio.get_running_loop()
+            detected = await asyncio.to_thread(InterfaceDetector.get_active_internet_adapters)
+            return self._apply_detected_adapters(detected, allow_session_creation=True)
+        except Exception as exc:
+            logger.warning("MultiInterfaceSessionPool.refresh_adapters_async error: %s", exc)
         return list(self._adapters)
 
     @property
@@ -220,6 +280,7 @@ class MultiInterfaceSessionPool:
     async def initialize(self) -> None:
         """Discovers adapters and initializes ClientSession instances."""
         async with self._lock:
+            self._loop = asyncio.get_running_loop()
             if self._is_initialized:
                 return
 
