@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from typing import Optional, Any
 import aiohttp
 
+from .host_coordinator import HostCoordinator
+
 try:
     from curl_cffi.requests import AsyncSession as CurlAsyncSession
     HAVE_CURL_CFFI = True
@@ -41,6 +43,13 @@ FILEKEEPER_CANONICAL_HOSTS = (
 
 FILEKEEPER_RESERVED_PATHS = {"d", "dl", "files", "cgi-bin", "static", "assets"}
 
+DATANODES_CANONICAL_HOSTS = (
+    "datanodes.to",
+    "www.datanodes.to",
+)
+
+DATANODES_RESERVED_PATHS = {"download", "d", "dl", "files", "static", "assets", "login", "register"}
+
 
 def is_ephemeral_cdn_url(url: Optional[str]) -> bool:
     """Returns True if URL points to a temporary/tokenized CDN download path (e.g. dl.fuckingfast.co/dl/...)."""
@@ -58,9 +67,30 @@ def is_ephemeral_cdn_url(url: Optional[str]) -> bool:
             return True
         if netloc in FILEKEEPER_CANONICAL_HOSTS and (path.startswith("/d/") or path.startswith("/dl/")):
             return True
+        if netloc.endswith(".datanodes.to") and netloc not in DATANODES_CANONICAL_HOSTS:
+            return True
+        if netloc in DATANODES_CANONICAL_HOSTS and (path.startswith("/d/") or path.startswith("/dl/") or path == "/download"):
+            return True
     except Exception:
         pass
     return False
+
+
+def is_datanodes_page_url(url: Optional[str]) -> bool:
+    """Returns True when URL is a canonical DataNodes landing page (e.g. datanodes.to/<id>/<filename>)."""
+    if not url or not isinstance(url, str):
+        return False
+    try:
+        parsed = urllib.parse.urlparse(url.strip())
+        netloc = parsed.netloc.lower().split(":")[0]
+        if netloc not in DATANODES_CANONICAL_HOSTS:
+            return False
+        parts = [p for p in parsed.path.strip("/").split("/") if p]
+        if not parts:
+            return False
+        return parts[0].lower() not in DATANODES_RESERVED_PATHS
+    except Exception:
+        return False
 
 
 def is_filekeeper_page_url(url: Optional[str]) -> bool:
@@ -352,6 +382,13 @@ class ResourceProbe:
                     )
                 resolved_url = resolved_fk
                 url = resolved_fk
+        elif is_datanodes_page_url(url):
+            resolved_dn = await cls._resolve_datanodes_stream(session, url)
+            if resolved_dn:
+                if not referer:
+                    referer = "https://datanodes.to/download"
+                resolved_url = resolved_dn
+                url = resolved_dn
 
         # 1. Try HEAD request first with realistic browser headers, dynamic/custom Referer and Cookies
         head_headers = get_browser_headers(
@@ -647,6 +684,129 @@ class ResourceProbe:
             return max(0.5, min(delta, 60.0))
         except Exception:
             return None
+
+    @classmethod
+    async def _resolve_datanodes_stream(cls, session: aiohttp.ClientSession, url: str) -> str:
+        """Resolves DataNodes landing page links via POST https://datanodes.to/download API."""
+        parsed = urllib.parse.urlparse(url.strip())
+        parts = [p for p in parsed.path.strip("/").split("/") if p]
+        if not parts:
+            raise ProbeError(f"DataNodes: URL non valido per {url}")
+
+        file_code = parts[0].encode("latin-1", "ignore").decode("latin-1")
+        file_name = parts[-1].encode("latin-1", "ignore").decode("latin-1")
+        post_url = "https://datanodes.to/download"
+        form_data = {
+            "op": "download2",
+            "id": file_code,
+            "rand": "",
+            "referer": "https://datanodes.to/download",
+            "method_free": "Free Download >>",
+            "method_premium": "",
+            "dl": "1",
+        }
+        headers = {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Cookie": f"lang=english; file_name={file_name}; file_code={file_code};",
+            "Origin": "https://datanodes.to",
+            "Referer": "https://datanodes.to/download",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+        }
+
+        coordinator = HostCoordinator.get_instance()
+        last_error: Optional[str] = None
+
+        for attempt in range(4):
+            try:
+                async with coordinator.connection_slot("datanodes.to"):
+                    async with session.post(post_url, data=form_data, headers=headers, allow_redirects=False) as resp:
+                        if resp.status == 200:
+                            try:
+                                payload = await resp.json(content_type=None)
+                            except Exception as json_exc:
+                                raise ProbeError(f"DataNodes: risposta JSON non valida per {url}: {json_exc}") from json_exc
+                            direct_raw = payload.get("url") if isinstance(payload, dict) else None
+                            if direct_raw:
+                                direct_url = urllib.parse.unquote(str(direct_raw))
+                                logger.info("Successfully resolved DataNodes stream: %s -> %s", url, direct_url)
+                                return direct_url
+                            raise ProbeError(f"DataNodes: campo 'url' mancante nella risposta per {url}")
+
+                        if resp.status in (301, 302, 303, 307, 308):
+                            location = resp.headers.get("Location")
+                            if location and "/download" not in urllib.parse.urlparse(location).path.lower().rstrip("/"):
+                                direct_url = urllib.parse.urljoin(post_url, location)
+                                logger.info("Successfully resolved DataNodes redirect stream: %s -> %s", url, direct_url)
+                                return direct_url
+
+                        if resp.status == 404:
+                            raise ProbeError(f"DataNodes: file non trovato (HTTP 404) per {url}")
+
+                        if resp.status == 403 and HAVE_CURL_CFFI:
+                            try:
+                                cf_headers = sanitize_headers_for_impersonation(headers)
+                                async with CurlAsyncSession(impersonate="chrome") as curl_session:
+                                    curl_resp = await curl_session.post(
+                                        post_url,
+                                        data=form_data,
+                                        headers=cf_headers,
+                                        allow_redirects=False,
+                                    )
+                                    if curl_resp.status_code == 200:
+                                        cf_json = curl_resp.json()
+                                        if isinstance(cf_json, dict) and cf_json.get("url"):
+                                            direct_url = urllib.parse.unquote(str(cf_json["url"]))
+                                            logger.info("Resolved DataNodes stream via curl_cffi: %s -> %s", url, direct_url)
+                                            return direct_url
+                                    elif curl_resp.status_code in (301, 302, 303, 307, 308):
+                                        cf_loc = curl_resp.headers.get("Location") or curl_resp.headers.get("location")
+                                        if cf_loc:
+                                            direct_url = urllib.parse.urljoin(post_url, cf_loc)
+                                            logger.info("Resolved DataNodes redirect via curl_cffi: %s -> %s", url, direct_url)
+                                            return direct_url
+                            except Exception as cf_exc:
+                                logger.debug("DataNodes curl_cffi fallback failed for %s: %s", url, cf_exc)
+
+                        if resp.status == 429 or resp.status >= 500:
+                            last_error = f"DataNodes rate limit/server HTTP {resp.status} per {url}"
+                            retry_after = cls._parse_retry_after(resp.headers.get("Retry-After")) if resp.status == 429 else None
+                            delay = retry_after if retry_after is not None else min(2 ** attempt + random.uniform(0.5, 1.5), 30.0)
+                            if resp.status == 429:
+                                coordinator.trip_circuit_breaker("datanodes.to", delay)
+                            if attempt < 3:
+                                logger.warning(
+                                    "DataNodes HTTP %d on %s. Retrying in %.2fs (attempt %d/4)...",
+                                    resp.status,
+                                    post_url,
+                                    delay,
+                                    attempt + 1,
+                                )
+                                await asyncio.sleep(delay)
+                                continue
+                            raise ProbeError(last_error)
+
+                        raise ProbeError(f"DataNodes: impossibile risolvere il link diretto (HTTP {resp.status}) per {url}")
+
+            except ProbeError:
+                raise
+            except (
+                aiohttp.ClientConnectorError,
+                aiohttp.ClientConnectionError,
+                aiohttp.ClientPayloadError,
+                aiohttp.ServerTimeoutError,
+                asyncio.TimeoutError,
+                ConnectionError,
+                OSError,
+            ) as exc:
+                last_error = f"DataNodes: errore di rete risolvendo {url}: {exc}"
+                if attempt < 3:
+                    delay = min(2 ** attempt + random.uniform(0.5, 1.5), 30.0)
+                    logger.warning("DataNodes network error on %s (%s). Retrying in %.2fs...", post_url, exc, delay)
+                    await asyncio.sleep(delay)
+                    continue
+                raise ProbeError(last_error) from exc
+
+        raise ProbeError(last_error or f"DataNodes: impossibile risolvere {url}")
 
     @classmethod
     async def _resolve_filekeeper_stream(cls, session: aiohttp.ClientSession, url: str) -> str:

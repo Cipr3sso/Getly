@@ -742,15 +742,19 @@ class QueueManager:
             len(package.urls),
         )
         target_dir = self.default_download_dir
+        sanitized_pkg: Optional[str] = None
         if package.package_name:
-            target_dir = target_dir / package.package_name
+            cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", package.package_name).strip(" .")
+            if cleaned and cleaned not in (".", ".."):
+                sanitized_pkg = cleaned
+                target_dir = target_dir / sanitized_pkg
 
         tasks = []
         for url in package.urls:
             task = await self.add_url(
                 url=url,
                 destination_dir=target_dir,
-                package_name=package.package_name,
+                package_name=sanitized_pkg or package.package_name,
             )
             tasks.append(task)
         return tasks

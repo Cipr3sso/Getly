@@ -38,6 +38,7 @@ public sealed partial class LocalizationService : ObservableObject
     public string NavAll => T("Tutti i download", "All downloads");
     public string NavDownloading => T("In corso", "Downloading");
     public string NavCompleted => T("Completati", "Completed");
+    public string NavErrors => T("Errori", "Errors");
     public string NavTorrent => T("Torrent / P2P", "Torrent / P2P");
     public string NavSiteGrabber => T("Site Grabber", "Site Grabber");
     public string NavDeleted => T("Eliminati", "Deleted");

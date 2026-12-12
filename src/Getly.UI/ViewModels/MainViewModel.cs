@@ -378,6 +378,7 @@ public partial class MainViewModel : ObservableObject
                 {
                     "DOWNLOADING" => (t.IsActive || t.IsPendingConfirmation || string.Equals(t.Status, "PENDING", StringComparison.OrdinalIgnoreCase)) && !t.IsDeleted,
                     "COMPLETED" => t.IsCompleted && !t.IsDeleted,
+                    "FAILED" => t.IsError && !t.IsDeleted,
                     "TORRENT" => t.IsTorrent && !t.IsDeleted,
                     "DELETED" => t.IsDeleted,
                     _ => !t.IsDeleted // "ALL"

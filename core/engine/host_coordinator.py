@@ -13,6 +13,7 @@ SENSITIVE_HOST_LIMITS = {
     "ovh.net": 2,
     "filekeeper.net": 3,
     "filekeeper.com": 3,
+    "datanodes.to": 2,
 }
 
 

@@ -28,6 +28,7 @@ public sealed partial class MainWindow : Window
     private bool _initialized;
     private bool _isDialogOpen;
     private bool _isVerifyingIntegrity;
+    private int _lastSelectionAnchorIndex = -1;
     private FloatingDownloadWindow? _floatingWindow;
     private readonly SystemTrayManager _trayManager = new();
     private UiHangWatchdog? _hangWatchdog;
@@ -1100,6 +1101,11 @@ public sealed partial class MainWindow : Window
             else
             {
                 SwitchToView("DOWNLOADS");
+                _lastSelectionAnchorIndex = -1;
+                if (SelectAllCheckBox is not null)
+                {
+                    SelectAllCheckBox.IsChecked = false;
+                }
                 ViewModel.SelectedNavCategory = tag;
             }
         }
@@ -1131,10 +1137,104 @@ public sealed partial class MainWindow : Window
 
     private void SelectAllCheckBox_Click(object sender, RoutedEventArgs e)
     {
+        _lastSelectionAnchorIndex = -1;
         if (sender is CheckBox cb)
         {
             ViewModel.SelectAllTasks(cb.IsChecked == true);
         }
+    }
+
+    private void UpdateSelectAllCheckBoxState()
+    {
+        if (SelectAllCheckBox is null) return;
+        int total = ViewModel.FilteredTasks.Count;
+        if (total == 0)
+        {
+            SelectAllCheckBox.IsChecked = false;
+            return;
+        }
+        int selectedCount = ViewModel.FilteredTasks.Count(t => t.IsSelected);
+        if (selectedCount == 0)
+        {
+            SelectAllCheckBox.IsChecked = false;
+        }
+        else if (selectedCount == total)
+        {
+            SelectAllCheckBox.IsChecked = true;
+        }
+        else
+        {
+            SelectAllCheckBox.IsChecked = null;
+        }
+    }
+
+    private void OnRowCheckBoxClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is CheckBox cb && cb.DataContext is TaskItemViewModel clickedTask)
+        {
+            int idx = ViewModel.FilteredTasks.IndexOf(clickedTask);
+            if (idx >= 0)
+            {
+                _lastSelectionAnchorIndex = idx;
+                ViewModel.SelectedTask = clickedTask;
+            }
+        }
+        UpdateSelectAllCheckBoxState();
+    }
+
+    private void OnDownloadItemClick(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is not TaskItemViewModel clickedTask) return;
+
+        int clickedIndex = ViewModel.FilteredTasks.IndexOf(clickedTask);
+        if (clickedIndex < 0) return;
+
+        bool isCtrl = Microsoft.UI.Input.InputKeyboardSource
+            .GetKeyStateForCurrentThread(Windows.System.VirtualKey.Control)
+            .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        bool isShift = Microsoft.UI.Input.InputKeyboardSource
+            .GetKeyStateForCurrentThread(Windows.System.VirtualKey.Shift)
+            .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+
+        if (isShift)
+        {
+            int anchor = _lastSelectionAnchorIndex >= 0 && _lastSelectionAnchorIndex < ViewModel.FilteredTasks.Count
+                ? _lastSelectionAnchorIndex
+                : clickedIndex;
+            int start = Math.Min(anchor, clickedIndex);
+            int end = Math.Max(anchor, clickedIndex);
+
+            for (int i = 0; i < ViewModel.FilteredTasks.Count; i++)
+            {
+                bool inRange = i >= start && i <= end;
+                if (inRange)
+                {
+                    ViewModel.FilteredTasks[i].IsSelected = true;
+                }
+                else if (!isCtrl)
+                {
+                    ViewModel.FilteredTasks[i].IsSelected = false;
+                }
+            }
+
+            _lastSelectionAnchorIndex = anchor;
+        }
+        else if (isCtrl)
+        {
+            clickedTask.IsSelected = !clickedTask.IsSelected;
+            _lastSelectionAnchorIndex = clickedIndex;
+        }
+        else
+        {
+            for (int i = 0; i < ViewModel.FilteredTasks.Count; i++)
+            {
+                ViewModel.FilteredTasks[i].IsSelected = i == clickedIndex;
+            }
+            _lastSelectionAnchorIndex = clickedIndex;
+        }
+
+        ViewModel.SelectedTask = clickedTask;
+        UpdateSelectAllCheckBoxState();
     }
 
     private void OnSortHeaderClick(object sender, RoutedEventArgs e)

@@ -41,8 +41,22 @@ class CNLDecryptor:
     def evaluate_jk(cls, jk_code: str) -> str:
         """
         Executes the JavaScript code snippet in an isolated sandbox to extract
-        the 32-character hexadecimal AES key.
+        the 32-character hexadecimal AES key, with a pure-Python fast path for simple keys.
         """
+        raw_jk = (jk_code or "").strip()
+
+        # Pure-Python fast path 1: raw 32..64-char hex string directly passed as jk
+        if re.fullmatch(r"[0-9a-fA-F]{32,64}", raw_jk):
+            return raw_jk
+
+        # Pure-Python fast path 2: simple `function f(){ return '<hex>'; }` or `jk()`
+        simple_fn_match = re.fullmatch(
+            r"(?:function\s+(?:f|jk)\s*\(\s*\)\s*\{\s*return\s*['\"]([0-9a-fA-F]{32,64})['\"]\s*;?\s*\}\s*;?)",
+            raw_jk,
+        )
+        if simple_fn_match:
+            return simple_fn_match.group(1)
+
         if not HAS_QUICKJS and not HAS_DUKPY:
             raise CNLDecryptionError(
                 "Neither 'quickjs' nor 'dukpy' runtime is installed. Cannot evaluate JS key."

@@ -149,6 +149,11 @@
                         <FontIcon Glyph="&#xE73E;" Foreground="{ThemeResource SuccessAccentBrush}" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
+                <NavigationViewItem Content="{x:Bind ViewModel.L.NavErrors, Mode=OneWay}" Tag="FAILED" AutomationProperties.AutomationId="NavErrors">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE783;" Foreground="{ThemeResource DangerAccentBrush}" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
                 <NavigationViewItem Content="{x:Bind ViewModel.L.NavTorrent, Mode=OneWay}" Tag="TORRENT" AutomationProperties.AutomationId="NavTorrent">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE774;" Foreground="{ThemeResource PurpleAccentBrush}" />
@@ -352,6 +357,8 @@
                         ItemsSource="{x:Bind ViewModel.FilteredTasks, Mode=OneWay}"
                         SelectedItem="{x:Bind ViewModel.SelectedTask, Mode=TwoWay}"
                         SelectionMode="Single"
+                        IsItemClickEnabled="True"
+                        ItemClick="OnDownloadItemClick"
                         DoubleTapped="OnRowDoubleTapped"
                         Padding="0,4,0,0">
                         <ListView.ItemContainerStyle>
@@ -412,6 +419,7 @@
                                         <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Left" VerticalAlignment="Center">
                                             <CheckBox
                                                 IsChecked="{x:Bind IsSelected, Mode=TwoWay}"
+                                                Click="OnRowCheckBoxClick"
                                                 MinWidth="0"
                                                 Padding="0"
                                                 Margin="0"

@@ -100,52 +100,50 @@
   }
 
   // =========================================================================
-  // 1. Main-World Hook (Catches in-memory `new Audio()` and detached elements)
+  // 1. Main-World Media & Click'n'Load Bridge (script runs in world: "MAIN")
   // =========================================================================
-  function injectMainWorldHook() {
+  const CNL_ACTION_RE = /^https?:\/\/(127\.0\.0\.1|localhost):9666\/flash\/(addcrypted2|add)(\?.*)?$/i;
+
+  const forwardCnlSubmission = (action, fields) => {
+    if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.sendMessage) return;
     try {
-      const script = document.createElement("script");
-      script.textContent = `(${function () {
-        if (window.__GETLY_MAIN_HOOK_INSTALLED__) return;
-        window.__GETLY_MAIN_HOOK_INSTALLED__ = true;
-
-        const notify = (type, elem) => {
-          try {
-            const src = elem.currentSrc || elem.src || "";
-            const isAudio =
-              elem.tagName.toLowerCase() === "audio" ||
-              (elem.videoWidth === 0 && elem.videoHeight === 0);
-            window.dispatchEvent(
-              new CustomEvent("__GETLY_MEDIA_EVENT__", {
-                detail: {
-                  type: type,
-                  tagName: elem.tagName.toLowerCase(),
-                  mediaType: isAudio ? "audio" : "video",
-                  src: src,
-                },
-              })
-            );
-          } catch (_) {}
-        };
-
-        const origPlay = HTMLMediaElement.prototype.play;
-        HTMLMediaElement.prototype.play = function () {
-          notify("PLAY", this);
-          return origPlay.apply(this, arguments);
-        };
-
-        const origPause = HTMLMediaElement.prototype.pause;
-        HTMLMediaElement.prototype.pause = function () {
-          notify("PAUSE", this);
-          return origPause.apply(this, arguments);
-        };
-      }})();`;
-      (document.head || document.documentElement).appendChild(script);
-      script.remove();
+      chrome.runtime.sendMessage({
+        type: "CNL_FORWARD",
+        action: action,
+        fields: fields || {},
+      });
     } catch (_) {}
-  }
+  };
 
-  injectMainWorldHook();
+  window.addEventListener("message", (event) => {
+    if (event.source !== window || !event.data) return;
+    if (event.data.source === "GETLY_PAGE_HOOK" && event.data.type === "CNL_SUBMIT") {
+      if (event.data.action && CNL_ACTION_RE.test(String(event.data.action))) {
+        forwardCnlSubmission(String(event.data.action), event.data.fields || {});
+      }
+    }
+  });
+
+  document.addEventListener(
+    "submit",
+    (e) => {
+      const form = e.target;
+      if (!form || form.tagName !== "FORM") return;
+      const action = form.getAttribute("action") || form.action || "";
+      if (!CNL_ACTION_RE.test(String(action))) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const fields = {};
+      try {
+        const fd = new FormData(form);
+        for (const [k, v] of fd.entries()) {
+          fields[k] = typeof v === "string" ? v : String(v);
+        }
+      } catch (_) {}
+      forwardCnlSubmission(String(action), fields);
+    },
+    true
+  );
 
   // Listen to main-world audio/video playback events
   window.addEventListener("__GETLY_MEDIA_EVENT__", (e) => {

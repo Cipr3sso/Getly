@@ -16,8 +16,9 @@ DownloadCallback = Callable[[Dict[str, Any]], Awaitable[Any]]
 @web.middleware
 async def cnl_cors_middleware(request: web.Request, handler) -> web.Response:
     """
-    Handles CORS preflight requests (OPTIONS) and injects permissive CORS headers
-    to allow browsers on external origins (like filecrypt.co) to communicate with localhost:9666.
+    Handles CORS preflight requests (OPTIONS) and injects permissive CORS + Private Network
+    Access headers so modern Chromium browsers allow external HTTPS pages (e.g. filecrypt.co/.cc)
+    to communicate with 127.0.0.1:9666.
     """
     if request.method == "OPTIONS":
         response = web.Response(status=200)
@@ -27,11 +28,24 @@ async def cnl_cors_middleware(request: web.Request, handler) -> web.Response:
         except web.HTTPException as exc:
             response = exc
 
-    response.headers["Access-Control-Allow-Origin"] = "*"
+    origin = request.headers.get("Origin")
+    if origin:
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers["Access-Control-Allow-Credentials"] = "true"
+        response.headers["Vary"] = "Origin"
+    else:
+        response.headers["Access-Control-Allow-Origin"] = "*"
+
+    response.headers["Access-Control-Allow-Private-Network"] = "true"
     response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
-    response.headers["Access-Control-Allow-Headers"] = (
-        "Content-Type, Authorization, X-Requested-With, Origin, Accept"
-    )
+
+    req_headers = request.headers.get("Access-Control-Request-Headers") if request.method == "OPTIONS" else None
+    if req_headers:
+        response.headers["Access-Control-Allow-Headers"] = req_headers
+    else:
+        response.headers["Access-Control-Allow-Headers"] = (
+            "Content-Type, Authorization, X-Requested-With, Origin, Accept"
+        )
     response.headers["Access-Control-Max-Age"] = "86400"
     return response
 
@@ -70,9 +84,11 @@ class CNLServer:
         self._app.router.add_get("/", self._handle_root)
         self._app.router.add_get("/flash/", self._handle_flash_info)
         self._app.router.add_get("/flash/check", self._handle_flash_check)
+        self._app.router.add_get("/jdcheck.js", self._handle_jdcheck)
         self._app.router.add_get("/crossdomain.xml", self._handle_crossdomain)
         self._app.router.add_post("/flash/add", self._handle_flash_add)
         self._app.router.add_post("/flash/addcrypted2", self._handle_flash_addcrypted2)
+        self._app.router.add_get("/flash/addcrypted2", self._handle_flash_addcrypted2)
         self._app.router.add_post("/api/add_download", self._handle_api_add_download)
         self._app.router.add_get("/api/focus", self._handle_api_focus)
         self._app.router.add_post("/api/focus", self._handle_api_focus)
@@ -101,6 +117,13 @@ class CNLServer:
     async def _handle_flash_check(self, request: web.Request) -> web.Response:
         # Filecrypt checks this endpoint to verify CNL client availability
         return web.Response(text="success\r\n", content_type="text/plain")
+
+    async def _handle_jdcheck(self, request: web.Request) -> web.Response:
+        """Standard JDownloader / Click'n'Load detection script for web pages."""
+        return web.Response(
+            text="jdownloader=true;\r\n",
+            content_type="application/javascript",
+        )
 
     async def _handle_crossdomain(self, request: web.Request) -> web.Response:
         xml_policy = (
@@ -178,10 +201,34 @@ class CNLServer:
             "message": "Download received but no queue manager is attached",
         })
 
+    @staticmethod
+    async def _extract_cnl_params(request: web.Request) -> Dict[str, Any]:
+        """Extracts CNL parameters from POST form/multipart, JSON body, or query string."""
+        params: Dict[str, Any] = dict(request.query)
+        if request.method == "POST":
+            ctype = (request.content_type or "").lower()
+            if "application/json" in ctype:
+                try:
+                    json_data = await request.json()
+                    if isinstance(json_data, dict):
+                        for k, v in json_data.items():
+                            if v is not None:
+                                params[str(k)] = v
+                except Exception as exc:
+                    logger.debug("Failed parsing JSON body in CNL request: %s", exc)
+            else:
+                try:
+                    post_data = await request.post()
+                    for k, v in post_data.items():
+                        params[str(k)] = v
+                except Exception as exc:
+                    logger.debug("Failed parsing form body in CNL request: %s", exc)
+        return params
+
     async def _handle_flash_add(self, request: web.Request) -> web.Response:
         """Handles unencrypted flash/add requests."""
-        data = await request.post()
-        urls_raw = data.get("urls") or data.get("link") or ""
+        data = await self._extract_cnl_params(request)
+        urls_raw = str(data.get("urls") or data.get("link") or "")
         package_name = data.get("package")
 
         urls = [u.strip() for u in urls_raw.splitlines() if u.strip()]
@@ -202,13 +249,20 @@ class CNLServer:
 
     async def _handle_flash_addcrypted2(self, request: web.Request) -> web.Response:
         """Handles standard encrypted CNL2 payloads."""
-        data = await request.post()
+        data = await self._extract_cnl_params(request)
 
         crypted = data.get("crypted")
         jk = data.get("jk")
         source = data.get("source")
         passwords = data.get("passwords")
         package_name = data.get("package")
+
+        logger.info(
+            "Received /flash/addcrypted2 (%s) package='%s', source='%s'",
+            request.method,
+            package_name,
+            source,
+        )
 
         if not crypted or not jk:
             logger.warning("Rejected /flash/addcrypted2: Missing 'crypted' or 'jk' parameter")
@@ -228,6 +282,11 @@ class CNLServer:
 
         try:
             package = CNLDecryptor.decrypt(payload)
+            logger.info(
+                "CNL2 package '%s' decrypted (%d URLs)",
+                package.package_name,
+                len(package.urls),
+            )
         except CNLDecryptionError as exc:
             logger.error("CNL2 decryption failed: %s", exc)
             return web.Response(

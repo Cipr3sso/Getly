@@ -48,7 +48,6 @@ class LocalHttpServer(CNLServer):
         self._app.router.add_get("/health", self._handle_health)
         self._app.router.add_post("/add", self._handle_add)
         self._app.router.add_post("/add_batch", self._handle_add_batch)
-        self._app.router.add_get("/jdcheck.js", self._handle_jdcheck)
         self._app.router.add_post("/flashgot", self._handle_flashgot)
         self._app.router.add_post("/site/grab", self._handle_site_grab)
 
@@ -62,13 +61,6 @@ class LocalHttpServer(CNLServer):
             "version": "1.0.0",
             "app": "Getly",
         })
-
-    async def _handle_jdcheck(self, request: web.Request) -> web.Response:
-        """Standard JDownloader / Click'n'Load detection script for web pages."""
-        return web.Response(
-            text="jdownloader=true;\r\n",
-            content_type="application/javascript",
-        )
 
     async def _handle_flashgot(self, request: web.Request) -> web.Response:
         """Handles FlashGot integration requests."""

@@ -726,6 +726,31 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       .catch((err) => sendResponse({ success: false, error: err.message }));
     return true;
   }
+
+  if (request.type === "CNL_FORWARD") {
+    (async () => {
+      try {
+        const parsedAction = new URL(String(request.action || ""));
+        const path = parsedAction.pathname === "/flash/add" ? "/flash/add" : "/flash/addcrypted2";
+        const bodyParams = new URLSearchParams();
+        const fields = request.fields || {};
+        for (const [k, v] of Object.entries(fields)) {
+          if (v !== undefined && v !== null) {
+            bodyParams.append(k, String(v));
+          }
+        }
+        const resp = await fetchWithTimeout(`${GETLY_API_BASE}${path}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: bodyParams.toString(),
+        });
+        sendResponse({ ok: resp.ok, status: resp.status });
+      } catch (err) {
+        sendResponse({ ok: false, status: 0, error: err?.message || String(err) });
+      }
+    })();
+    return true;
+  }
 });
 
 /**
