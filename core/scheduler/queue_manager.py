@@ -14,7 +14,7 @@ from core.engine.downloader import DownloadEngine
 from core.engine.integrity import verify_downloaded_file
 from core.engine.media_extractor import is_media_stream_url, MediaExtractor
 from core.engine.probe import is_dynamic_hoster_url, is_ephemeral_cdn_url
-from core.engine.stream_downloader import StreamDownloadEngine
+from core.engine.stream_downloader import StreamDownloadEngine, is_audio_only_format, AUDIO_EXTENSIONS
 from .task import DownloadTask, DownloadStatus
 from .state_store import StateStore
 from .categories import detect_category, get_category_subfolder, CATEGORY_TORRENTS, CATEGORY_ALIASES, CATEGORY_OTHER
@@ -417,7 +417,7 @@ class QueueManager:
         if is_media_stream_url(clean_url):
             task_type = "STREAM"
             if not category:
-                if (custom_format and "bestaudio" in custom_format) or (clean_filename and clean_filename.lower().endswith((".mp3", ".m4a", ".flac", ".ogg", ".opus", ".wav", ".aac"))):
+                if is_audio_only_format(custom_format) or (clean_filename and clean_filename.lower().endswith(AUDIO_EXTENSIONS)):
                     category = "Audio"
                 else:
                     category = "Video"

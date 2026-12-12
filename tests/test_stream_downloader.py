@@ -9,7 +9,7 @@ from core.engine.media_extractor import (
     is_m3u8_url,
     sanitize_filename,
 )
-from core.engine.stream_downloader import StreamDownloadEngine
+from core.engine.stream_downloader import StreamDownloadEngine, is_audio_only_format
 from core.network.models import NetworkAdapter
 from core.network.session_pool import MultiInterfaceSessionPool
 from core.scheduler.queue_manager import QueueManager
@@ -274,18 +274,21 @@ async def test_queue_manager_recovers_failed_task_if_merged_file_exists(tmp_path
     store = StateStore(tmp_path / "test_recover_state.db")
     qm = QueueManager(session_pool=pool, state_store=store, default_download_dir=tmp_path)
 
-    # Create dummy final merged file
+    # Create dummy final merged MP4 file with valid ftyp box header
     final_file = tmp_path / "Video" / "Test Movie.mp4"
     final_file.parent.mkdir(parents=True, exist_ok=True)
-    final_file.write_bytes(b"A" * 1024 * 1024)
+    ftyp_header = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+    final_file.write_bytes(ftyp_header + b"\x01" * (1024 * 1024 - len(ftyp_header)))
 
     # Task was recorded as FAILED with temporary chunk name .f401.mp4
     task = DownloadTask(
         url="https://www.youtube.com/watch?v=mock",
         destination_dir=str(tmp_path / "Video"),
         filename="Test Movie.f401.mp4",
+        task_type="STREAM",
         status=DownloadStatus.FAILED,
-        total_size=1024,
+        downloaded_bytes=1024,
+        total_size=0,
         error_message="WinError 2 file not found",
     )
     store.save_task(task)
@@ -301,5 +304,81 @@ async def test_queue_manager_recovers_failed_task_if_merged_file_exists(tmp_path
     assert task.downloaded_bytes == 1024 * 1024
 
     await pool.close()
+
+
+def test_is_audio_only_format_distinguishes_muxed_video_from_audio():
+    # Muxed video+audio selectors sent by the Chrome extension must NOT be treated as audio-only
+    assert is_audio_only_format("bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best") is False
+    assert is_audio_only_format("bestvideo[height<=1080]+bestaudio/best[height<=1080]/best") is False
+    assert is_audio_only_format("bestvideo[height<=720]+bestaudio/best[height<=720]/best") is False
+    assert is_audio_only_format("bestvideo[height<=480]+bestaudio/best[height<=480]/best") is False
+    assert is_audio_only_format(None) is False
+    assert is_audio_only_format("") is False
+
+    # Audio-only selectors must return True
+    assert is_audio_only_format("bestaudio/best") is True
+    assert is_audio_only_format("bestaudio[ext=m4a]/bestaudio/best") is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fmt,category,expected_name,expect_audio,expected_codec",
+    [
+        (
+            "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best",
+            "Video",
+            "clip.mp4",
+            False,
+            None,
+        ),
+        (
+            "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
+            "Video",
+            "clip.mp4",
+            False,
+            None,
+        ),
+        ("bestaudio/best", "Audio", "clip.mp3", True, "mp3"),
+        ("bestaudio[ext=m4a]/bestaudio/best", "Audio", "clip.m4a", True, "m4a"),
+    ],
+)
+async def test_stream_downloader_preserves_mp4_for_muxed_video_formats(
+    tmp_path: Path, fmt: str, category: str, expected_name: str, expect_audio: bool, expected_codec: str | None
+):
+    dest_dir = tmp_path / category
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    task = DownloadTask(
+        url="https://www.youtube.com/shorts/GqOtLJcsXqw",
+        filename=expected_name,
+        destination_dir=str(dest_dir),
+        category=category,
+        custom_format=fmt,
+    )
+    engine = StreamDownloadEngine(
+        task=task,
+        destination_dir=dest_dir,
+        custom_format=fmt,
+    )
+    (dest_dir / expected_name).write_bytes(b"mediadata" * 200)
+
+    with patch("yt_dlp.YoutubeDL") as MockYDL:
+        instance = MockYDL.return_value.__enter__.return_value
+        instance.extract_info.return_value = {"title": "clip"}
+        instance.download.return_value = 0
+
+        success = await engine.start()
+        assert success is True
+        assert engine.target_filepath.name == expected_name
+
+        call_opts = MockYDL.call_args[0][0]
+        if expect_audio:
+            assert "postprocessors" in call_opts
+            assert call_opts["postprocessors"][0]["key"] == "FFmpegExtractAudio"
+            assert call_opts["postprocessors"][0]["preferredcodec"] == expected_codec
+            assert "merge_output_format" not in call_opts
+        else:
+            assert call_opts.get("merge_output_format") == "mp4"
+            assert "postprocessors" not in call_opts
+
 
 

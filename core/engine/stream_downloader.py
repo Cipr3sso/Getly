@@ -17,6 +17,18 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+AUDIO_EXTENSIONS = (".mp3", ".m4a", ".flac", ".ogg", ".opus", ".wav", ".aac")
+
+
+def is_audio_only_format(custom_format: Optional[str]) -> bool:
+    """Returns True when a yt-dlp format selector targets audio-only extraction, not muxed video+audio."""
+    if not custom_format:
+        return False
+    fmt = custom_format.lower()
+    if "bestaudio" not in fmt:
+        return False
+    return "bestvideo" not in fmt and "+" not in fmt
+
 
 class StreamDownloadEngine:
     """
@@ -47,14 +59,24 @@ class StreamDownloadEngine:
         self.target_filepath: Optional[Path] = None
         self.info: Optional[RemoteResourceInfo] = None
 
+        is_audio_hint = bool(
+            is_audio_only_format(self.custom_format)
+            or (self.task and getattr(self.task, "category", "") in ("Audio", "Musica"))
+            or (
+                self.task
+                and getattr(self.task, "filename", "")
+                and Path(self.task.filename).suffix.lower() in AUDIO_EXTENSIONS
+            )
+        )
+
         # Determine initial target filepath
         if self.task.filename:
             fn = self.task.filename
-            if not fn.lower().endswith(".mp4") and not fn.lower().endswith(".mkv"):
+            if not is_audio_hint and not fn.lower().endswith(".mp4") and not fn.lower().endswith(".mkv"):
                 fn = f"{fn}.mp4"
             self.target_filepath = self.destination_dir / fn
         else:
-            self.target_filepath = self.destination_dir / "video.mp4"
+            self.target_filepath = self.destination_dir / ("audio.mp3" if is_audio_hint else "video.mp4")
 
         self.info = RemoteResourceInfo(
             url=self.task.url,
@@ -89,16 +111,18 @@ class StreamDownloadEngine:
         ffmpeg_bin = ensure_ffmpeg()
 
         is_audio = bool(
-            (self.custom_format and "bestaudio" in self.custom_format)
+            is_audio_only_format(self.custom_format)
             or (self.task and getattr(self.task, "category", "") in ("Audio", "Musica"))
-            or (self.task and getattr(self.task, "filename", "") and Path(self.task.filename).suffix.lower() in (".mp3", ".m4a", ".flac", ".ogg", ".opus", ".wav", ".aac"))
+            or (self.task and getattr(self.task, "filename", "") and Path(self.task.filename).suffix.lower() in AUDIO_EXTENSIONS)
         )
 
-        target_ext = "mp3"
-        if (self.custom_format and "m4a" in self.custom_format) or (self.task and getattr(self.task, "filename", "") and Path(self.task.filename).suffix.lower() == ".m4a"):
-            target_ext = "m4a"
-        elif (self.custom_format and "flac" in self.custom_format) or (self.task and getattr(self.task, "filename", "") and Path(self.task.filename).suffix.lower() == ".flac"):
-            target_ext = "flac"
+        target_ext = "mp4"
+        if is_audio:
+            target_ext = "mp3"
+            if (self.custom_format and "m4a" in self.custom_format.lower()) or (self.task and getattr(self.task, "filename", "") and Path(self.task.filename).suffix.lower() == ".m4a"):
+                target_ext = "m4a"
+            elif (self.custom_format and "flac" in self.custom_format.lower()) or (self.task and getattr(self.task, "filename", "") and Path(self.task.filename).suffix.lower() == ".flac"):
+                target_ext = "flac"
 
         # Template for output filename
         if self.task.filename:
@@ -243,10 +267,20 @@ class StreamDownloadEngine:
                 if not self.target_filepath or not self.target_filepath.exists():
                     curr_stem = self.target_filepath.stem if self.target_filepath else (Path(self.task.filename).stem if self.task.filename else "")
                     clean_stem = re.sub(r"\.f\d+$", "", curr_stem)
-                    for cand in self.destination_dir.glob(f"{clean_stem}.*"):
-                        if cand.is_file() and not cand.name.endswith(".part") and not cand.name.endswith(".ytdl"):
-                            self.target_filepath = cand
+                    preferred_exts = (f".{target_ext}",) + AUDIO_EXTENSIONS if is_audio else (".mp4", ".mkv", ".webm")
+                    candidates = [
+                        cand for cand in self.destination_dir.glob(f"{clean_stem}.*")
+                        if cand.is_file() and not cand.name.endswith(".part") and not cand.name.endswith(".ytdl")
+                    ]
+                    matched = None
+                    for ext in preferred_exts:
+                        matched = next((c for c in candidates if c.suffix.lower() == ext), None)
+                        if matched:
                             break
+                    if not matched and candidates:
+                        matched = candidates[0]
+                    if matched:
+                        self.target_filepath = matched
 
             if self.target_filepath and self.target_filepath.exists():
                 final_size = self.target_filepath.stat().st_size
