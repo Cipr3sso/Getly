@@ -51,14 +51,27 @@ class LocalHttpServer(CNLServer):
         self._app.router.add_post("/flashgot", self._handle_flashgot)
         self._app.router.add_post("/site/grab", self._handle_site_grab)
 
+    @staticmethod
+    def _get_app_version(default: str = "1.1.5") -> str:
+        """Reads current application version from VERSION file if present."""
+        try:
+            version_path = Path(__file__).resolve().parents[2] / "VERSION"
+            if version_path.is_file():
+                val = version_path.read_text(encoding="utf-8").strip()
+                if val:
+                    return val
+        except Exception:
+            pass
+        return default
+
     async def _handle_health(self, request: web.Request) -> web.Response:
         """
         Health-check endpoint for browser extensions and CLI tools.
-        Returns: { "status": "ok", "version": "1.0.0", "app": "Getly" }
+        Returns: { "status": "ok", "version": "<current>", "app": "Getly" }
         """
         return web.json_response({
             "status": "ok",
-            "version": "1.0.0",
+            "version": self._get_app_version(),
             "app": "Getly",
         })
 

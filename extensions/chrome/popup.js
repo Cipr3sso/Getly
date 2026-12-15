@@ -99,7 +99,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     chrome.runtime.sendMessage({ type: "CHECK_STATUS" }, (res) => {
       if (res && res.online) {
         statusBadge.className = "status-badge online";
-        statusText.textContent = `Getly ${res.version || "v1.0"}`;
+        const ver = String(res.version || "1.1.5").replace(/^v/i, "");
+        statusText.textContent = `Getly v${ver}`;
       } else {
         statusBadge.className = "status-badge offline";
         statusText.textContent = "Getly Offline";
@@ -171,7 +172,10 @@ document.addEventListener("DOMContentLoaded", async () => {
             <span class="media-size">${escapeHtml(item.formattedSize || "")}</span>
           </div>
         </div>
-        <button class="btn btn-sm" data-id="${item.id}">⬇ Scarica</button>
+        <button class="btn btn-sm" data-id="${item.id}">
+          <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4-4m4 4l4-4M5 19h14"/></svg>
+          <span>Scarica</span>
+        </button>
       `;
 
       card.querySelector("button").addEventListener("click", () => {
@@ -254,8 +258,15 @@ document.addEventListener("DOMContentLoaded", async () => {
       return;
     }
 
+    const setBtnLabel = (btn, text) => {
+      if (!btn) return;
+      const lbl = btn.querySelector(".btn-label");
+      if (lbl) lbl.textContent = text;
+      else btn.textContent = text;
+    };
+
     scanPageLinksBtn.disabled = true;
-    scanPageLinksBtn.textContent = "⏳ Analisi in corso...";
+    setBtnLabel(scanPageLinksBtn, "Analisi in corso...");
 
     try {
       const injectionResults = await chrome.scripting.executeScript({
@@ -273,7 +284,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       showToast("Impossibile analizzare i link di questa pagina", true);
     } finally {
       scanPageLinksBtn.disabled = false;
-      scanPageLinksBtn.textContent = "🔍 Analizza tutti i link della pagina";
+      setBtnLabel(scanPageLinksBtn, "Analizza tutti i link della pagina");
     }
   });
 
@@ -570,7 +581,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
 
     downloadBatchBtn.disabled = totalSelected === 0;
-    downloadBatchBtn.textContent = `⬇️ Scarica selezionati con Getly (${totalSelected})`;
+    const batchLbl = downloadBatchBtn.querySelector(".btn-label");
+    if (batchLbl) batchLbl.textContent = `Scarica selezionati con Getly (${totalSelected})`;
+    else downloadBatchBtn.textContent = `Scarica selezionati con Getly (${totalSelected})`;
   }
 
   // -------------------------------------------------------------------------
@@ -583,8 +596,14 @@ document.addEventListener("DOMContentLoaded", async () => {
       return;
     }
 
+    const setBatchText = (text) => {
+      const lbl = downloadBatchBtn.querySelector(".btn-label");
+      if (lbl) lbl.textContent = text;
+      else downloadBatchBtn.textContent = text;
+    };
+
     downloadBatchBtn.disabled = true;
-    downloadBatchBtn.textContent = "⏳ Invio a Getly in corso...";
+    setBatchText("Invio a Getly in corso...");
 
     chrome.runtime.sendMessage(
       {
@@ -598,7 +617,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       },
       (res) => {
         downloadBatchBtn.disabled = false;
-        downloadBatchBtn.textContent = `⬇️ Scarica selezionati con Getly (${selectedItems.length})`;
+        setBatchText(`Scarica selezionati con Getly (${selectedItems.length})`);
 
         if (res && res.success) {
           showToast(`Inviati ${res.count || selectedItems.length} file a Getly!`);

@@ -11,10 +11,12 @@
     <!-- Header -->
     <header class="header">
       <div class="brand">
-        <img src="icons/icon32.png" alt="Getly" class="logo" />
+        <div class="logo-wrap">
+          <img src="icons/icon32.png" alt="Getly" class="logo" />
+        </div>
         <div class="brand-text">
           <span class="brand-title">Getly</span>
-          <span class="brand-subtitle">Download Manager</span>
+          <span class="brand-subtitle">Multi-NIC Download Manager</span>
         </div>
       </div>
       <div id="statusBadge" class="status-badge offline">
@@ -39,7 +41,7 @@
     <section class="card toggle-card">
       <div class="card-info">
         <span class="card-title">Pulsante video sui player</span>
-        <span class="card-desc">Mostra la barra volante "Scarica video" sui player di YouTube e del web.</span>
+        <span class="card-desc">Mostra la barra volante sui player di YouTube e del web.</span>
       </div>
       <label class="switch">
         <input type="checkbox" id="floatingButtonToggle" checked />
@@ -50,18 +52,29 @@
     <!-- Scan Page Links Action Section -->
     <section class="scan-section">
       <button id="scanPageLinksBtn" class="btn btn-scan">
-        🔍 Analizza tutti i link della pagina
+        <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="11" cy="11" r="7" />
+          <path d="M20 20l-3.5-3.5" />
+        </svg>
+        <span class="btn-label">Analizza tutti i link della pagina</span>
       </button>
     </section>
 
-    <!-- Navigation Tabs -->
+    <!-- Segmented Navigation Tabs -->
     <nav class="nav-tabs">
       <button id="tabMediaBtn" class="tab-btn active" type="button">
-        <span>🎬 Media rilevati</span>
+        <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <polygon points="6 4 20 12 6 20 6 4" />
+        </svg>
+        <span>Media rilevati</span>
         <span id="mediaCountBadge" class="count-badge">0</span>
       </button>
       <button id="tabGrabberBtn" class="tab-btn" type="button">
-        <span>🔗 Link pagina</span>
+        <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+          <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+        </svg>
+        <span>Link pagina</span>
         <span id="grabberCountBadge" class="count-badge">0</span>
       </button>
     </nav>
@@ -72,14 +85,22 @@
         <div class="section-title">
           <span>Flussi video e audio intercettati</span>
         </div>
-        <button id="clearMediaBtn" class="icon-btn" title="Pulisci lista media">🗑</button>
+        <button id="clearMediaBtn" class="icon-btn" title="Pulisci lista media" aria-label="Pulisci lista media">
+          <svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" />
+          </svg>
+        </button>
       </div>
 
       <!-- Media List Container -->
       <div id="mediaList" class="media-list">
-        <!-- Dynamically populated or empty state -->
         <div id="emptyMedia" class="empty-state">
-          <span class="empty-icon">🎬</span>
+          <div class="empty-icon-wrap">
+            <svg class="empty-svg" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="2" y="5" width="20" height="14" rx="3" />
+              <polygon points="10 9 16 12 10 15 10 9" />
+            </svg>
+          </div>
           <p class="empty-text">Nessun flusso video o audio rilevato.<br>Avvia la riproduzione per intercettarlo.</p>
         </div>
       </div>
@@ -87,7 +108,10 @@
       <!-- Bulk Download Action Button -->
       <div id="bulkActions" class="bulk-actions hidden">
         <button id="downloadAllBtn" class="btn btn-primary">
-          ⬇ Scarica tutti i media rilevati
+          <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3v12m0 0l-4-4m4 4l4-4M5 19h14" />
+          </svg>
+          <span class="btn-label">Scarica tutti i media rilevati</span>
         </button>
       </div>
     </section>
@@ -125,7 +149,12 @@
       <!-- Grabber Link List Container -->
       <div id="grabberList" class="grabber-list">
         <div id="emptyGrabber" class="empty-state">
-          <span class="empty-icon">🔍</span>
+          <div class="empty-icon-wrap">
+            <svg class="empty-svg" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" />
+              <path d="M20 20l-3.5-3.5" />
+            </svg>
+          </div>
           <p class="empty-text">Nessun file scaricabile trovato.<br>Clicca "Analizza tutti i link della pagina".</p>
         </div>
       </div>
@@ -133,7 +162,10 @@
       <!-- Batch Download Action Button -->
       <div id="grabberActions" class="grabber-actions hidden">
         <button id="downloadBatchBtn" class="btn btn-primary">
-          ⬇️ Scarica selezionati con Getly
+          <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3v12m0 0l-4-4m4 4l4-4M5 19h14" />
+          </svg>
+          <span class="btn-label">Scarica selezionati con Getly</span>
         </button>
       </div>
     </section>

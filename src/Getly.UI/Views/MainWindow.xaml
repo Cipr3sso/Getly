@@ -231,17 +231,6 @@
                                     <FontIcon Glyph="&#xE710;" Foreground="{ThemeResource BrandAccentBrush}" />
                                 </AppBarButton.Icon>
                             </AppBarButton>
-                            <AppBarButton Label="{x:Bind ViewModel.L.CmdBatchDownload, Mode=OneWay}" AutomationProperties.AutomationId="BtnBatchDownload" Click="OnBatchDownloadClick" ToolTipService.ToolTip="{x:Bind ViewModel.L.CmdBatchTooltip, Mode=OneWay}">
-                                <AppBarButton.Icon>
-                                    <FontIcon Glyph="&#xE71D;" Foreground="{ThemeResource PurpleAccentBrush}" />
-                                </AppBarButton.Icon>
-                            </AppBarButton>
-                            <AppBarButton Label="{x:Bind ViewModel.L.CmdSiteGrabber, Mode=OneWay}" AutomationProperties.AutomationId="BtnSiteGrabber" Click="OnSiteGrabberClick" ToolTipService.ToolTip="{x:Bind ViewModel.L.CmdSiteGrabberTooltip, Mode=OneWay}">
-                                <AppBarButton.Icon>
-                                    <FontIcon Glyph="&#xE774;" Foreground="{ThemeResource CyanAccentBrush}" />
-                                </AppBarButton.Icon>
-                            </AppBarButton>
-                            <AppBarSeparator />
                             <AppBarButton Label="{x:Bind ViewModel.L.CmdResume, Mode=OneWay}" AutomationProperties.AutomationId="BtnResume" Click="OnToolbarResumeClick">
                                 <AppBarButton.Icon>
                                     <FontIcon Glyph="&#xE768;" Foreground="{ThemeResource SuccessAccentBrush}" />
@@ -260,6 +249,17 @@
                             <AppBarButton Label="{x:Bind ViewModel.L.CmdDelete, Mode=OneWay}" AutomationProperties.AutomationId="BtnDelete" Click="OnDeleteButtonClick">
                                 <AppBarButton.Icon>
                                     <FontIcon Glyph="&#xE74D;" Foreground="{ThemeResource DangerAccentBrush}" />
+                                </AppBarButton.Icon>
+                            </AppBarButton>
+                            <AppBarSeparator />
+                            <AppBarButton Label="{x:Bind ViewModel.L.CmdBatchDownload, Mode=OneWay}" AutomationProperties.AutomationId="BtnBatchDownload" Click="OnBatchDownloadClick" ToolTipService.ToolTip="{x:Bind ViewModel.L.CmdBatchTooltip, Mode=OneWay}">
+                                <AppBarButton.Icon>
+                                    <FontIcon Glyph="&#xE71D;" Foreground="{ThemeResource PurpleAccentBrush}" />
+                                </AppBarButton.Icon>
+                            </AppBarButton>
+                            <AppBarButton Label="{x:Bind ViewModel.L.CmdSiteGrabber, Mode=OneWay}" AutomationProperties.AutomationId="BtnSiteGrabber" Click="OnSiteGrabberClick" ToolTipService.ToolTip="{x:Bind ViewModel.L.CmdSiteGrabberTooltip, Mode=OneWay}">
+                                <AppBarButton.Icon>
+                                    <FontIcon Glyph="&#xE774;" Foreground="{ThemeResource CyanAccentBrush}" />
                                 </AppBarButton.Icon>
                             </AppBarButton>
                         </CommandBar>
@@ -1113,21 +1113,25 @@
                 </StackPanel>
 
                 <!-- Center: Active Interfaces Summary (locked center regardless of side label width changes) -->
-                <TextBlock Grid.Column="1" Margin="12,0,12,0" Text="{x:Bind ViewModel.ActiveAdaptersSummary, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                <TextBlock Grid.Column="1" MaxWidth="180" Margin="12,0,12,0" Text="{x:Bind ViewModel.ActiveAdaptersSummary, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind ViewModel.ActiveAdaptersSummary, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxLines="1" />
 
                 <!-- Right: VPN Shield & Connection Status -->
-                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right" VerticalAlignment="Center">
-                    <Border Background="{ThemeResource SuccessSoftFillBrush}" BorderBrush="{ThemeResource SuccessSoftBorderBrush}" BorderThickness="1" CornerRadius="4" Padding="6,2,6,2">
+                <Grid Grid.Column="2" HorizontalAlignment="Right" ColumnSpacing="8" VerticalAlignment="Center">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Border Grid.Column="0" Background="{ThemeResource SuccessSoftFillBrush}" BorderBrush="{ThemeResource SuccessSoftBorderBrush}" BorderThickness="1" CornerRadius="4" Padding="6,2,6,2">
                         <StackPanel Orientation="Horizontal" Spacing="4">
                             <FontIcon Glyph="&#xE72E;" FontSize="10" Foreground="{ThemeResource SuccessAccentBrush}" />
                             <TextBlock Text="{x:Bind ViewModel.VpnShieldStatusText, Mode=OneWay}" FontSize="10" Foreground="{ThemeResource SuccessAccentBrush}" FontWeight="Medium" />
                         </StackPanel>
                     </Border>
 
-                    <Border Background="{ThemeResource BrandSoftFillBrush}" BorderBrush="{ThemeResource BrandSoftBorderBrush}" BorderThickness="1" CornerRadius="4" Padding="6,2,6,2">
-                        <TextBlock AutomationProperties.AutomationId="TxtStatusMessage" Text="{x:Bind ViewModel.StatusMessage, Mode=OneWay}" FontSize="10" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                    <Border Grid.Column="1" MaxWidth="260" HorizontalAlignment="Right" Background="{ThemeResource BrandSoftFillBrush}" BorderBrush="{ThemeResource BrandSoftBorderBrush}" BorderThickness="1" CornerRadius="4" Padding="6,2,6,2">
+                        <TextBlock AutomationProperties.AutomationId="TxtStatusMessage" Text="{x:Bind ViewModel.StatusMessage, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind ViewModel.StatusMessage, Mode=OneWay}" TextTrimming="CharacterEllipsis" MaxLines="1" FontSize="10" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                     </Border>
-                </StackPanel>
+                </Grid>
             </Grid>
         </Border>
     </Grid>
